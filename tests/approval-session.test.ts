@@ -199,6 +199,28 @@ describe('runApprovalSession', () => {
     expect(summary.drafts).toEqual([{ id, code: draftCode(id), status: 'approved' }]);
   });
 
+  it('refuses "d" once the bot has posted today, and keeps the draft pending', async () => {
+    const earlier = seedDraft(db, { status: 'approved', createdAt: '2026-11-15T00:00:00.000Z' });
+    db.prepare('UPDATE drafts SET resolved_at = ? WHERE id = ?').run('2026-11-15T00:30:00.000Z', earlier);
+    const id = seedDraft(db, { createdAt: START.toISOString() });
+    seedVisual(db, id);
+    const code = draftCode(id);
+    const { api, sent } = scriptedApi((poll) => {
+      if (poll === 1) return [text(`d ${code}`)];
+      if (poll === 3) return [text(`b ${code} 6`)];
+      return [];
+    }, controller);
+
+    await runApprovalSession(deps(api), [id]);
+
+    expect(sent.map((s) => s.text)).toContain(
+      `${code}: the bot already posted today (${draftCode(earlier)} at 07:30); the cap is 1 a day. ` +
+        'The draft stays pending; send b to drop it',
+    );
+    expect(handlers.publish).not.toHaveBeenCalled();
+    expect(status(id)).toEqual({ status: 'rejected', reject_reason: 'other' });
+  });
+
   it('rewrite: offers the replacement under a new code and waits for it', async () => {
     const oldId = seedDraft(db, { createdAt: START.toISOString() });
     seedVisual(db, oldId);

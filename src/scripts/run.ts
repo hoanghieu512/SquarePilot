@@ -7,6 +7,7 @@ import { withdrawDraft } from '../compose/compose-draft.js';
 import { createSquareClient, resolveSquareKey, type SquareClient } from '../client/square-client.js';
 import { createZaloApi, type ZaloApi } from '../deliver/zalo-api.js';
 import { noPostReport } from '../deliver/run-report.js';
+import { dailyCapReason, vietnamTime } from '../deliver/daily-cap.js';
 import { statusOf } from '../deliver/approval-store.js';
 import { runApprovalSession } from '../deliver/approval-session.js';
 import { createSessionHandlers } from '../deliver/session-handlers.js';
@@ -66,6 +67,15 @@ async function main(): Promise<void> {
   }
 
   try {
+    // Checked before collecting anything, so a capped run costs nothing.
+    // A trial run cannot post, so the cap does not stop it.
+    const capped = publishEnabled ? dailyCapReason(db, new Date()) : null;
+    if (capped) {
+      logger.info(`No run: ${capped}`);
+      await tell(`SquarePilot ${vietnamTime(new Date())}: no run, ${capped}.`);
+      return;
+    }
+
     const llm = new LlmClient({
       apiKey: config.openRouterApiKey,
       modelFree: config.modelFree,
