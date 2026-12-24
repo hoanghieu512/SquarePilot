@@ -134,6 +134,54 @@ describe('runApprovalSession', () => {
     expect(handlers.publish).not.toHaveBeenCalled();
   });
 
+  it('says what was missed after the machine slept, and until when the draft waits', async () => {
+    const id = seedDraft(db, { createdAt: START.toISOString() });
+    const code = draftCode(id);
+    const { api, sent } = scriptedApi((poll) => {
+      if (poll === 2) clock = new Date(START.getTime() + 2 * 3600_000);
+      return poll === 6 ? [text(`b ${code} 2`)] : [];
+    }, controller);
+
+    await runApprovalSession(deps(api), [id]);
+
+    const notes = sent.filter((s) => s.text.startsWith('Back online'));
+    expect(notes.map((s) => s.text)).toEqual([
+      `Back online. Messages sent between 08:00 and 10:00 may not have reached me; if you sent one, please send it again. ${code} waits until 14:00.`,
+    ]);
+  });
+
+  it('reports the time lost while the offer itself waited for the network', async () => {
+    const id = seedDraft(db, { createdAt: START.toISOString() });
+    const code = draftCode(id);
+    const { api, sent } = scriptedApi((poll) => (poll === 6 ? [text(`b ${code} 2`)] : []), controller);
+    const send = api.sendMessage.getMockImplementation()!;
+    api.sendMessage.mockImplementation(async (chat: string, t: string) => {
+      if (t.includes('Reply with one of')) clock = new Date(START.getTime() + 2 * 3600_000);
+      return send(chat, t);
+    });
+
+    await runApprovalSession(deps(api), [id]);
+
+    expect(sent.filter((s) => s.text.startsWith('Back online.'))).toHaveLength(1);
+  });
+
+  it('waits for the network before uploading the card', async () => {
+    const id = seedDraft(db, { createdAt: START.toISOString() });
+    seedVisual(db, id, { imageUrl: null, pngPath: png('card.png') });
+    const order: string[] = [];
+    square.uploadImage.mockImplementation(async () => {
+      order.push('upload');
+      return 'https://public.bnbstatic.com/up.png';
+    });
+    const { api } = scriptedApi((poll) => (poll === 1 ? [text(`b ${draftCode(id)} 2`)] : []), controller);
+    const waitOnline = async () => {
+      order.push('wait');
+      return true;
+    };
+    await runApprovalSession(deps(api, { waitOnline }), [id]);
+    expect(order).toEqual(['wait', 'upload']);
+  });
+
   it('still offers the draft, marked "no image", when the upload fails', async () => {
     square.uploadImage.mockRejectedValueOnce(new Error('Square down'));
     const id = seedDraft(db, { createdAt: START.toISOString() });

@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { createLogger } from '../utils/logger.js';
+import { watchForSleep } from '../utils/sleep-watch.js';
 import { GEMINI_OUTPUT_HEADROOM, PROVIDERS, geminiCostUsd, geminiEffort, providerOf } from './providers.js';
 
 const logger = createLogger('llm');
@@ -22,6 +23,8 @@ export interface LlmOptions {
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
   fallbackBetweenTiers?: boolean;
+  waitForNetwork?: () => Promise<boolean>;
+  now?: () => number;
 }
 
 const DEFAULT_MAX_ATTEMPTS = 3;
@@ -120,6 +123,8 @@ function errorDetail(error: ProviderError | string | undefined): string {
 export class LlmError extends Error {
   tier?: Tier;
   timedOut = false;
+  unreachable = false;
+  offline = false;
   filtered = false;
 
   constructor(
@@ -184,7 +189,7 @@ export class LlmClient {
     try {
       return await this.completeWithRetries(args);
     } catch (err) {
-      if (!hasFallback || !(err instanceof LlmError) || err.truncated || args.signal?.aborted) throw err;
+      if (!hasFallback || !(err instanceof LlmError) || err.truncated || err.offline || args.signal?.aborted) throw err;
       if (!err.filtered) {
         this.failures[tier] = err.timedOut ? 'timeout' : err.status ? `HTTP ${err.status}` : 'no usable answer';
       }
@@ -217,6 +222,10 @@ export class LlmClient {
           reason: err.message,
         });
         await sleep(delay);
+        if (err.unreachable && this.opts.waitForNetwork && !(await this.opts.waitForNetwork())) {
+          err.offline = true;
+          break;
+        }
       }
     }
 
@@ -270,6 +279,8 @@ export class LlmClient {
           };
     const timeout = AbortSignal.timeout(this.opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 
+    const sleepWatch = watchForSleep({ now: this.opts.now });
+
     let response: Response;
     let body: string;
     try {
@@ -293,8 +304,11 @@ export class LlmClient {
       this.record({ draftId: args.draftId, purpose: args.purpose, model, ok: false, error: message });
       // Connection-level failure: nothing reached the model, always worth another try.
       const failure = new LlmError(`Request to ${label} failed: ${message}`, true);
-      failure.timedOut = timeout.aborted;
+      failure.unreachable = !timeout.aborted || sleepWatch.slept();
+      failure.timedOut = !failure.unreachable;
       throw failure;
+    } finally {
+      sleepWatch.stop();
     }
 
     const parsed = parseBody(body);

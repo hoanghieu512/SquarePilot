@@ -298,6 +298,68 @@ describe('LlmClient', () => {
       expect(rows.map((r) => r.ok)).toEqual([0, 1]);
     });
 
+    it('does not call the other model when the network never returned', async () => {
+      const fetchMock = vi.fn().mockRejectedValue(new TypeError('fetch failed'));
+      vi.stubGlobal('fetch', fetchMock);
+      const llm = new LlmClient({
+        apiKey: 'k',
+        modelFree: 'vendor/model:free',
+        modelPaid: 'vendor/model-paid',
+        sleep: async () => {},
+        fallbackBetweenTiers: true,
+        waitForNetwork: async () => false,
+      });
+      await expect(llm.complete({ purpose: 'draft', user: 'hi' })).rejects.toThrow('fetch failed');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('repeats a call cut by sleep on the same model instead of blaming it', async () => {
+      let clock = 0;
+      const models: string[] = [];
+      const fetchMock = vi.fn(async (_url: string, init: { body: string; signal: AbortSignal }) => {
+        models.push((JSON.parse(init.body) as { model: string }).model);
+        if (models.length > 1) return jsonResponse(okBody);
+        clock = 3600_000;
+        return await new Promise<Response>((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new Error('timed out')), { once: true });
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const waitForNetwork = vi.fn(async () => true);
+      const llm = new LlmClient({
+        apiKey: 'k',
+        modelFree: 'vendor/model:free',
+        modelPaid: 'vendor/model-paid',
+        sleep: async () => {},
+        timeoutMs: 20,
+        fallbackBetweenTiers: true,
+        waitForNetwork,
+        now: () => clock,
+      });
+      await llm.complete({ purpose: 'draft', user: 'hi' });
+      expect(models).toEqual(['vendor/model:free', 'vendor/model:free']);
+      expect(waitForNetwork).toHaveBeenCalledTimes(1);
+      expect(llm.fallbackNote()).toBeNull();
+    });
+
+    it('waits for the network before repeating a call that never connected', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockResolvedValueOnce(jsonResponse(okBody));
+      vi.stubGlobal('fetch', fetchMock);
+      const waitForNetwork = vi.fn(async () => true);
+      const llm = new LlmClient({
+        apiKey: 'k',
+        modelFree: 'vendor/model:free',
+        modelPaid: 'vendor/model-paid',
+        sleep: async () => {},
+        waitForNetwork,
+      });
+      await llm.complete({ purpose: 'draft', user: 'hi' });
+      expect(waitForNetwork).toHaveBeenCalledTimes(1);
+    });
+
     it('retries rate limits', async () => {
       const fetchMock = vi
         .fn()

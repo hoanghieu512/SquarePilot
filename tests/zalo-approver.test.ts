@@ -834,7 +834,7 @@ describe('zalo-approver and approval-store', () => {
       expect(published).not.toHaveBeenCalled();
     });
 
-    it('pollLoop backs off 5s, 10s, 20s, 40s, 60s, 60s on getUpdates failures and resets after success', async () => {
+    it('pollLoop backs off 5s, 10s, then 15s at most on getUpdates failures and resets after success', async () => {
       const controller = new AbortController();
       const sleeps: number[] = [];
       let callCount = 0;
@@ -863,7 +863,7 @@ describe('zalo-approver and approval-store', () => {
 
       await pollLoop(deps, { signal: controller.signal, sleep, timeoutSec: 20 });
 
-      expect(sleeps).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 5_000]);
+      expect(sleeps).toEqual([5_000, 10_000, 15_000, 15_000, 15_000, 15_000, 5_000]);
     });
 
     it('pollLoop runs onCycle after each poll, behind that poll\'s commands, and stops when it returns true', async () => {
@@ -934,6 +934,219 @@ describe('zalo-approver and approval-store', () => {
       await loop;
 
       expect(fake.api.getUpdates).toHaveBeenCalledTimes(1);
+    });
+
+    describe('after a gap in polling', () => {
+      const at = (sec: number) => new Date(NOW.getTime() + sec * 1000);
+
+      async function gapsFor(times: (number | 'fail')[]) {
+        const controller = new AbortController();
+        let clock = NOW;
+        let i = 0;
+        fake.api.getUpdates.mockImplementation(async () => {
+          const t = times[i++];
+          if (t === undefined) {
+            controller.abort();
+            return [];
+          }
+          if (t === 'fail') throw new Error('network down');
+          clock = at(t);
+          return [];
+        });
+        const gaps: { from: Date; to: Date }[] = [];
+        await pollLoop(
+          { ...deps, now: () => clock },
+          {
+            signal: controller.signal,
+            sleep: async () => {},
+            onReconnect: async (gap) => {
+              gaps.push(gap);
+            },
+          },
+        );
+        return gaps;
+      }
+
+      it('reports the gap once polling has held for a second poll', async () => {
+        expect(await gapsFor([30, 60, 'fail', 'fail', 1800, 1830, 1860])).toEqual([{ from: at(60), to: at(1800) }]);
+      });
+
+      it('stays quiet through normal polls and short failures', async () => {
+        expect(await gapsFor([30, 60, 'fail', 100, 130])).toEqual([]);
+      });
+
+      it('folds the short wake-ups of a closed laptop into one gap', async () => {
+        expect(await gapsFor([30, 900, 1800, 2700, 2730, 2760])).toEqual([{ from: at(30), to: at(2700) }]);
+      });
+    });
+
+    it('drops a poll left over from before the machine slept, without backing off', async () => {
+      const controller = new AbortController();
+      let clock = NOW;
+      let polls = 0;
+      fake.api.getUpdates.mockImplementation(async (_t: number, signal?: AbortSignal) => {
+        polls += 1;
+        if (polls > 1) {
+          controller.abort();
+          return [];
+        }
+        clock = new Date(NOW.getTime() + 3600_000);
+        return await new Promise<ZaloUpdate[]>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      });
+      const sleep = vi.fn(async () => {});
+      await pollLoop({ ...deps, now: () => clock }, { signal: controller.signal, sleep, wakeCheckMs: 5, wakeGraceMs: 5 });
+      expect(polls).toBe(2);
+      expect(sleep).not.toHaveBeenCalled();
+    });
+
+    it('keeps a command that was already on its way when the machine woke, and still reports the nap', async () => {
+      const id = insertDraft();
+      const controller = new AbortController();
+      let clock = NOW;
+      let polls = 0;
+      fake.api.getUpdates.mockImplementation(async (_t: number, signal?: AbortSignal) => {
+        polls += 1;
+        if (polls === 1) {
+          clock = new Date(NOW.getTime() + 40_000);
+          return await new Promise<ZaloUpdate[]>((resolvePoll, reject) => {
+            setTimeout(() => resolvePoll([textUpdate(`b ${draftCode(id)} 2`)]), 40);
+            signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          });
+        }
+        await new Promise((r) => setTimeout(r, 1));
+        if (polls > 4) controller.abort();
+        return [];
+      });
+      const onReconnect = vi.fn(async () => {});
+      await pollLoop(
+        { ...deps, now: () => clock },
+        { signal: controller.signal, wakeCheckMs: 5, wakeGraceMs: 500, onReconnect },
+      );
+      expect(row(id).status).toBe('rejected');
+      expect(onReconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves an ordinary long poll alone', async () => {
+      const controller = new AbortController();
+      let aborted = false;
+      let polls = 0;
+      fake.api.getUpdates.mockImplementation(async (_t: number, signal?: AbortSignal) => {
+        polls += 1;
+        await new Promise((r) => setTimeout(r, 60));
+        aborted ||= signal?.aborted === true;
+        controller.abort();
+        return [];
+      });
+      await pollLoop({ ...deps, now: () => new Date() }, { signal: controller.signal, wakeCheckMs: 5, wakeGraceMs: 1 });
+      expect(polls).toBe(1);
+      expect(aborted).toBe(false);
+    });
+
+    it('ends the reported gap when the next poll opened, not when it returned', async () => {
+      const controller = new AbortController();
+      let clock = NOW;
+      let polls = 0;
+      fake.api.getUpdates.mockImplementation(async () => {
+        polls += 1;
+        if (polls === 1) throw new Error('network down');
+        if (polls > 4) controller.abort();
+        clock = new Date(clock.getTime() + 30_000);
+        return [];
+      });
+      const gaps: unknown[] = [];
+      await pollLoop(
+        { ...deps, now: () => clock },
+        {
+          signal: controller.signal,
+          sleep: async () => {
+            clock = new Date(clock.getTime() + 600_000);
+          },
+          onReconnect: async (gap) => {
+            gaps.push(gap);
+          },
+        },
+      );
+      expect(gaps).toEqual([{ from: NOW, to: new Date(NOW.getTime() + 600_000) }]);
+    });
+
+    describe('publishing around a lost network', () => {
+      it('does not post a draft that expired while the network was down', async () => {
+        const id = insertDraft();
+        let clock = NOW;
+        await handleUpdate(
+          {
+            ...deps,
+            now: () => clock,
+            waitOnline: async () => {
+              clock = new Date(NOW.getTime() + 13 * 3600_000);
+              return true;
+            },
+          },
+          textUpdate(`d ${draftCode(id)}`),
+        );
+        expect(published).not.toHaveBeenCalled();
+        expect(row(id).status).toBe('expired');
+      });
+
+      it('does not post after the session was stopped', async () => {
+        const id = insertDraft();
+        let stopped = false;
+        await handleUpdate(
+          {
+            ...deps,
+            stopped: () => stopped,
+            waitOnline: async () => {
+              stopped = true;
+              return true;
+            },
+          },
+          textUpdate(`d ${draftCode(id)}`),
+        );
+        expect(published).not.toHaveBeenCalled();
+        expect(row(id).status).toBe('pending');
+      });
+
+      it('checks the daily cap again after the wait', async () => {
+        const id = insertDraft();
+        let blocked: string | null = null;
+        await handleUpdate(
+          {
+            ...deps,
+            publishBlocked: () => blocked,
+            waitOnline: async () => {
+              blocked = 'capped';
+              return true;
+            },
+          },
+          textUpdate(`d ${draftCode(id)}`),
+        );
+        expect(published).not.toHaveBeenCalled();
+        expect(row(id).status).toBe('pending');
+      });
+
+      it('keeps the draft pending when the network does not return', async () => {
+        const id = insertDraft();
+        await handleUpdate({ ...deps, waitOnline: async () => false }, textUpdate(`d ${draftCode(id)}`));
+        expect(published).not.toHaveBeenCalled();
+        expect(row(id).status).toBe('pending');
+      });
+
+      it('approves only after the progress note, so a slow note cannot hold an approved draft', async () => {
+        const id = insertDraft();
+        const statuses: string[] = [];
+        const sendOnce = vi.fn(async () => {
+          statuses.push(row(id).status);
+          return {};
+        });
+        await handleUpdate(
+          { ...deps, api: { ...fake.api, sendOnce } as unknown as ApproverDeps['api'] },
+          textUpdate(`d ${draftCode(id)}`),
+        );
+        expect(statuses).toEqual(['pending']);
+        expect(published).toHaveBeenCalledWith(id);
+      });
     });
 
     it('pollLoop still runs onCycle while getUpdates keeps failing', async () => {

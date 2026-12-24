@@ -2,8 +2,9 @@ import { createLogger } from '../utils/logger.js';
 
 const logger = createLogger('zalo');
 
-const DEFAULT_API_BASE = 'https://bot-api.zaloplatforms.com';
+export const DEFAULT_API_BASE = 'https://bot-api.zaloplatforms.com';
 const POLL_TIMEOUT_BUFFER_SEC = 15;
+const REQUEST_TIMEOUT_MS = 30_000;
 
 /**
  * Observed 2026-11-15 on the approval bot: a long poll that ends with no
@@ -30,6 +31,7 @@ export interface ZaloUpdate {
 export interface ZaloApi {
   getMe(): Promise<unknown>;
   sendMessage(chatId: string, text: string): Promise<unknown>;
+  sendOnce?(chatId: string, text: string): Promise<unknown>;
   sendPhoto(chatId: string, photoUrl: string, caption?: string): Promise<unknown>;
   /** `signal` ends the long poll early, e.g. when the session stops. */
   getUpdates(timeoutSec: number, signal?: AbortSignal): Promise<ZaloUpdate[]>;
@@ -45,6 +47,9 @@ export interface ZaloApiOptions {
 }
 
 export class ZaloError extends Error {
+  unreachable = false;
+  timedOut = false;
+
   constructor(
     message: string,
     readonly errorCode?: number,
@@ -105,19 +110,23 @@ export function createZaloApi({
     signal?: AbortSignal,
     quietCodes: number[] = [],
   ): Promise<unknown> {
+    const requestSignal = signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
       response = await fetchImpl(`${base}/bot${token}/${method}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-        ...(signal ? { signal } : {}),
+        signal: requestSignal,
       });
     } catch (err) {
       const message = redact(err instanceof Error ? err.message : String(err));
       // A poll the caller cancelled on purpose is not worth a warning.
       if (!signal?.aborted) logger.warn(`${method} request failed`, { reason: message });
-      throw new ZaloError(`Request to Zalo ${method} failed: ${message}`);
+      const failure = new ZaloError(`Request to Zalo ${method} failed: ${message}`);
+      failure.timedOut = requestSignal.aborted;
+      failure.unreachable = !requestSignal.aborted;
+      throw failure;
     }
 
     const raw = (await response.json().catch(() => ({}))) as ZaloResponse;

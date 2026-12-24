@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import { fetchRenderedHtml } from './browser.js';
 import { parseTrends, type Trend } from './parse-trends.js';
 import { createLogger } from '../utils/logger.js';
+import { waitForNetwork } from '../utils/network.js';
 
 const logger = createLogger('trends');
 
@@ -29,12 +30,20 @@ export interface CollectResult {
   rejected: { hashtag: string; reason: string }[];
 }
 
-export async function fetchTrends(headed = false): Promise<Trend[]> {
-  const html = await fetchRenderedHtml({
-    url: TRENDS_URL,
-    waitForMarker: APP_DATA_MARKER,
-    headed,
-  });
+export async function fetchTrends(
+  headed = false,
+  wait: () => Promise<boolean> = waitForNetwork,
+): Promise<Trend[]> {
+  const load = (): Promise<string> =>
+    fetchRenderedHtml({ url: TRENDS_URL, waitForMarker: APP_DATA_MARKER, headed });
+  let html: string;
+  try {
+    html = await load();
+  } catch (err) {
+    logger.warn('Trends page did not load', { reason: err instanceof Error ? err.message : String(err) });
+    if (!(await wait())) throw err;
+    html = await load();
+  }
   return parseTrends(html);
 }
 

@@ -1,5 +1,7 @@
 import type Database from 'better-sqlite3';
 import { createLogger } from '../utils/logger.js';
+import { abortableSleep } from '../utils/network.js';
+import { watchForSleep } from '../utils/sleep-watch.js';
 import type { ZaloApi, ZaloUpdate } from './zalo-api.js';
 import { DRAFT_CODE_ALPHABET, draftCode, parseDraftCode } from './draft-code.js';
 import {
@@ -16,7 +18,10 @@ const logger = createLogger('zalo-approver');
 const MAX_MESSAGE = 1900;
 const MAX_SEEN = 1000;
 const INITIAL_BACKOFF_MS = 5_000;
-const MAX_BACKOFF_MS = 60_000;
+const MAX_BACKOFF_MS = 15_000;
+const QUIET_LIMIT_MS = 60_000;
+const WAKE_GRACE_MS = 2_000;
+const POLLS_TO_SETTLE = 2;
 
 export const REJECT_REASONS = [
   { number: 1, code: 'voice', label: 'Off voice' },
@@ -50,6 +55,8 @@ export interface ApproverDeps {
   chatId: string;
   now(): Date;
   seen: Set<string>;
+  waitOnline?(): Promise<boolean>;
+  stopped?(): boolean;
   /** Resolves with an optional note (the post link) for the confirmation. */
   onPublish(id: number): Promise<string | void>;
   onRewrite(id: number): Promise<void>;
@@ -364,6 +371,29 @@ async function reply(deps: ApproverDeps, text: string): Promise<void> {
   }
 }
 
+async function replyOnce(deps: ApproverDeps, text: string): Promise<void> {
+  try {
+    await (deps.api.sendOnce ?? deps.api.sendMessage)(deps.chatId, text);
+  } catch (err) {
+    logger.warn('Could not send Zalo progress note', {
+      reason: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+function publishRefusal(deps: ApproverDeps, draftId: number, receivedAt?: Date): string | null {
+  const code = draftCode(draftId);
+  expireStale(deps.db, deps.now());
+  const status = statusOf(deps.db, draftId);
+  if (status !== 'pending') return `${code} is ${status}`;
+  const blocked = deps.publishBlocked?.() ?? null;
+  if (blocked) return `${code}: ${blocked}`;
+  if (receivedAt && deps.cardChangedSince?.(draftId, receivedAt)) {
+    return `${code} has a new card since your message. Check it, then send d ${code} again.`;
+  }
+  return null;
+}
+
 function formatHelpMessage(): string {
   return [
     'Commands (CODE is the draft code, e.g. K7; leave it out when one draft is pending):',
@@ -401,6 +431,8 @@ export async function handleUpdate(deps: ApproverDeps, update: ZaloUpdate, recei
       deps.seen.delete(oldest);
     }
   }
+
+  logger.info('Zalo message received', { text: msg.text.slice(0, 40) });
 
   try {
     const parsed = parseCommand(msg.text);
@@ -474,20 +506,26 @@ export async function handleUpdate(deps: ApproverDeps, update: ZaloUpdate, recei
 
     switch (parsed.action) {
       case 'publish': {
-        const blocked = deps.publishBlocked?.() ?? null;
-        if (blocked) {
-          await reply(deps, `${code}: ${blocked}`);
+        const refusedNow = publishRefusal(deps, draftId, receivedAt);
+        if (refusedNow) {
+          await reply(deps, refusedNow);
           return;
         }
-        if (receivedAt && deps.cardChangedSince?.(draftId, receivedAt)) {
-          await reply(deps, `${code} has a new card since your message. Check it, then send d ${code} again.`);
+        if (deps.waitOnline && !(await deps.waitOnline())) {
+          await replyOnce(deps, `${code}: no network, not posted. It is still pending`);
+          return;
+        }
+        await replyOnce(deps, `Publishing ${code}…`);
+        if (deps.stopped?.()) return;
+        const refusedAfterWait = publishRefusal(deps, draftId, receivedAt);
+        if (refusedAfterWait) {
+          await reply(deps, refusedAfterWait);
           return;
         }
         if (!resolve(deps.db, deps.now(), draftId, 'approved', null)) {
           await reply(deps, `${code} is not pending`);
           return;
         }
-        await reply(deps, `Publishing ${code}…`);
         let note: string | void;
         try {
           note = await deps.onPublish(draftId);
@@ -512,7 +550,7 @@ export async function handleUpdate(deps: ApproverDeps, update: ZaloUpdate, recei
           await reply(deps, `${code} is not pending`);
           return;
         }
-        await reply(deps, `Rewriting ${code}`);
+        await replyOnce(deps, `Rewriting ${code}`);
         try {
           await deps.onRewrite(draftId);
         } catch (err) {
@@ -524,7 +562,7 @@ export async function handleUpdate(deps: ApproverDeps, update: ZaloUpdate, recei
         return;
       }
       case 'newVisual': {
-        await reply(deps, `New visual requested for ${code}`);
+        await replyOnce(deps, `New visual requested for ${code}`);
         await deps.onNewVisual(draftId);
         return;
       }
@@ -575,6 +613,15 @@ export interface PollLoopOptions {
    * true to end the loop.
    */
   onCycle?: () => Promise<boolean | void>;
+  onReconnect?: (gap: PollGap) => Promise<void>;
+  listeningSince?: Date;
+  wakeCheckMs?: number;
+  wakeGraceMs?: number;
+}
+
+export interface PollGap {
+  from: Date;
+  to: Date;
 }
 
 export async function pollLoop(deps: ApproverDeps, options: PollLoopOptions): Promise<void> {
@@ -590,18 +637,28 @@ export async function pollLoop(deps: ApproverDeps, options: PollLoopOptions): Pr
 
   const sleep =
     options.sleep ??
-    ((ms: number) =>
-      new Promise<void>((r) => {
-        const timer = setTimeout(r, ms);
-        stop.signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer);
-            r();
-          },
-          { once: true },
-        );
-      }));
+    ((ms: number) => abortableSleep(ms, stop.signal));
+
+  let lastPollAt = options.listeningSince ?? deps.now();
+  let gap: PollGap | null = null;
+  let pollsSinceGap = 0;
+  const extendGap = (to: Date, polls: number): void => {
+    gap = { from: gap?.from ?? lastPollAt, to };
+    pollsSinceGap = polls;
+  };
+
+  let pollInFlight = new AbortController();
+  let wakeGraceTimer: NodeJS.Timeout | undefined;
+  const sleepWatch = watchForSleep({
+    now: () => deps.now().getTime(),
+    checkMs: options.wakeCheckMs,
+    onWake: () => {
+      extendGap(deps.now(), 0);
+      const poll = pollInFlight;
+      clearTimeout(wakeGraceTimer);
+      wakeGraceTimer = setTimeout(() => poll.abort(), options.wakeGraceMs ?? WAKE_GRACE_MS);
+    },
+  });
 
   let backoffMs = INITIAL_BACKOFF_MS;
   let queue: Promise<void> = Promise.resolve();
@@ -623,14 +680,44 @@ export async function pollLoop(deps: ApproverDeps, options: PollLoopOptions): Pr
     });
   };
 
+  const trackGap = (openedAt: Date, polledAt: Date): void => {
+    if (openedAt.getTime() - lastPollAt.getTime() > QUIET_LIMIT_MS) {
+      extendGap(openedAt, 1);
+    } else if (polledAt.getTime() - openedAt.getTime() > timeoutSec * 1000 + QUIET_LIMIT_MS) {
+      extendGap(polledAt, 1);
+    } else if (gap && ++pollsSinceGap >= POLLS_TO_SETTLE) {
+      const ended = gap;
+      gap = null;
+      logger.info('Polling is back', { from: ended.from.toISOString(), to: ended.to.toISOString() });
+      queue = queue.then(async () => {
+        if (stop.signal.aborted) return;
+        try {
+          await options.onReconnect?.(ended);
+        } catch (err) {
+          logger.error('Zalo reconnect notice failed', {
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        }
+      });
+    }
+    lastPollAt = polledAt;
+  };
+
   try {
     while (!stop.signal.aborted) {
       let updates: ZaloUpdate[];
+      pollInFlight = new AbortController();
+      const openedAt = deps.now();
       try {
-        updates = await deps.api.getUpdates(timeoutSec, stop.signal);
+        updates = await deps.api.getUpdates(timeoutSec, AbortSignal.any([stop.signal, pollInFlight.signal]));
         backoffMs = INITIAL_BACKOFF_MS;
       } catch (err) {
         if (stop.signal.aborted) break;
+        if (pollInFlight.signal.aborted) {
+          logger.info('The machine slept, polling again');
+          scheduleCycle();
+          continue;
+        }
         logger.warn('Zalo pollOnce failed, backing off', {
           backoffMs,
           reason: err instanceof Error ? err.message : String(err),
@@ -642,6 +729,7 @@ export async function pollLoop(deps: ApproverDeps, options: PollLoopOptions): Pr
       }
 
       const receivedAt = deps.now();
+      trackGap(openedAt, receivedAt);
       for (const update of updates) {
         queue = queue.then(async () => {
           try {
@@ -658,6 +746,8 @@ export async function pollLoop(deps: ApproverDeps, options: PollLoopOptions): Pr
     }
     await queue;
   } finally {
+    sleepWatch.stop();
+    clearTimeout(wakeGraceTimer);
     signal.removeEventListener('abort', onCallerAbort);
   }
 }

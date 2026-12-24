@@ -5,12 +5,12 @@ import type { SquareClient } from '../client/square-client.js';
 import { withdrawDraft } from '../compose/compose-draft.js';
 import { latestOfferedVisual, latestVisual, markVisualOffered, setVisualImageUrl } from '../visual/draft-visual.js';
 import { createLogger } from '../utils/logger.js';
-import { APPROVAL_TTL_HOURS, expireStale, statusOf } from './approval-store.js';
-import { dailyCapReason } from './daily-cap.js';
+import { APPROVAL_TTL_HOURS, approvalEndsAt, expireStale, statusOf } from './approval-store.js';
+import { dailyCapReason, vietnamTime } from './daily-cap.js';
 import { loadDraftCard } from './draft-card.js';
 import { draftCode } from './draft-code.js';
 import type { ZaloApi } from './zalo-api.js';
-import { pollLoop, sendForApproval, type ApproverDeps } from './zalo-approver.js';
+import { pollLoop, sendForApproval, type ApproverDeps, type PollGap } from './zalo-approver.js';
 
 const logger = createLogger('approval-session');
 
@@ -55,6 +55,7 @@ export interface SessionDeps {
   signal: AbortSignal;
   timeoutSec?: number;
   sleep?: (ms: number) => Promise<void>;
+  waitOnline?: () => Promise<boolean>;
 }
 
 export interface SessionSummary {
@@ -90,6 +91,7 @@ export async function offerDraft(
   if (visual && !visual.imageUrl && visual.pngPath) {
     try {
       if (!deps.square) throw new Error('no Square OpenAPI key is configured');
+      await deps.waitOnline?.();
       const url = await deps.square.uploadImage(fs.readFileSync(visual.pngPath), path.basename(visual.pngPath));
       setVisualImageUrl(deps.db, visual.id, url);
     } catch (err) {
@@ -108,6 +110,7 @@ export async function offerDraft(
 
 export async function runApprovalSession(deps: SessionDeps, draftIds: number[]): Promise<SessionSummary> {
   const active = new Set(draftIds);
+  const listeningSince = deps.now();
   const ttlMs = APPROVAL_TTL_HOURS * 3600_000;
   // A replacement draft gets its own approval window, so a rewrite late in
   // the window pushes the deadline out with it.
@@ -119,6 +122,8 @@ export async function runApprovalSession(deps: SessionDeps, draftIds: number[]):
     chatId: deps.chatId,
     now: deps.now,
     seen: new Set(),
+    waitOnline: deps.waitOnline,
+    stopped: () => deps.signal.aborted,
     scope: () => active,
     cardChangedSince: (id, at) => {
       const offeredAt = latestOfferedVisual(deps.db, id)?.offeredAt;
@@ -176,10 +181,26 @@ export async function runApprovalSession(deps: SessionDeps, draftIds: number[]):
     return false;
   };
 
+  const onReconnect = async (gap: PollGap): Promise<void> => {
+    const waits = [...active]
+      .filter((id) => statusOf(deps.db, id) === 'pending')
+      .map((id) => {
+        const endsAt = approvalEndsAt(deps.db, id);
+        return endsAt ? `${draftCode(id)} waits until ${vietnamTime(endsAt)}.` : `${draftCode(id)} is still waiting.`;
+      });
+    if (waits.length === 0) return;
+    await say(
+      deps,
+      `Back online. Messages sent between ${vietnamTime(gap.from)} and ${vietnamTime(gap.to)} may not have reached me; if you sent one, please send it again. ${waits.join(' ')}`,
+    );
+  };
+
   try {
     await pollLoop(approver, {
       signal: internal.signal,
       onCycle,
+      onReconnect,
+      listeningSince,
       timeoutSec: deps.timeoutSec,
       sleep: deps.sleep,
     });

@@ -11,6 +11,13 @@ export function statusOf(db: Database.Database, draftId: number): string | null 
   return r?.status ?? null;
 }
 
+export function approvalEndsAt(db: Database.Database, draftId: number): Date | null {
+  const r = db.prepare('SELECT created_at FROM drafts WHERE id = ?').get(draftId) as
+    | { created_at: string }
+    | undefined;
+  return r ? new Date(Date.parse(r.created_at) + APPROVAL_TTL_HOURS * 3600_000) : null;
+}
+
 export function pendingDraftIds(db: Database.Database): number[] {
   const rows = db
     .prepare(`SELECT id FROM drafts WHERE status = 'pending' ORDER BY id ASC`)

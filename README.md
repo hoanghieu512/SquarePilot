@@ -97,6 +97,7 @@ SquarePilot/
 ### Cơ chế lập lịch (Scheduling)
 
 - **Trong mã nguồn hiện tại**: `npm run schedule -- install` ghi `~/Library/LaunchAgents/com.squarepilot.run.plist` từ đường dẫn thật của bản checkout và nạp vào launchd; mỗi lượt là `npm start -- --publish` (mỗi bài vẫn cần lệnh `d` trong chat duyệt), log mỗi ngày một file ở `~/.squarepilot/logs/run-YYYY-MM-DD.log`. Thêm `--no-publish` để chạy thử theo lịch mà không đăng. `npm run schedule -- status` xem trạng thái, `npm run schedule -- uninstall` gỡ. Lượt gặp lượt trước còn chờ duyệt thì tự nhường (khóa phiên); lượt lỡ lúc máy ngủ chạy một lần khi máy thức.
+- **Khi máy ngủ hoặc mất mạng**: lượt chạy chờ có mạng rồi mới thu thập (tối đa khoảng 40 đến 60 phút máy thức), tải lại trang xu hướng một lần nếu lỗi, và gửi lại tin Zalo khi kết nối trở lại. Zalo không giữ tin nhắn gửi lúc bot mất kết nối, nên khi nối lại bot báo khoảng thời gian có thể bị lỡ (khi máy vừa ngủ, hoặc mất kết nối quá khoảng 1 phút) để người duyệt gửi lại lệnh. Trước khi đăng, bot chờ có mạng rồi kiểm lại hạn duyệt và giới hạn bài mỗi ngày. Bot không tự đánh thức máy, và hạn duyệt 6 giờ vẫn tính cả lúc máy ngủ.
 - **Theo thiết kế trong PRD và Implementation Plan (Phase 7)**: Hệ thống sẽ chạy tự động trên máy Mac thông qua `launchd` 3 lần mỗi ngày vào lúc `07:00`, `13:00` và `20:00` (giờ Việt Nam, `Asia/Ho_Chi_Minh`), với hạn mức tự đặt tối đa 1 bài/ngày và sàn 0 bài. Dự án không dùng GitHub Actions để chạy pipeline thu thập dữ liệu vì Cloudflare chặn các yêu cầu từ địa chỉ IP của trung tâm dữ liệu.
 
 ## Cấu hình
