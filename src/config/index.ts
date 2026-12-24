@@ -2,9 +2,11 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { misspeltGeminiId, providerOf } from '../llm/providers.js';
 
 export interface Config {
   openRouterApiKey: string;
+  geminiApiKey?: string;
   modelFree: string;
   modelPaid: string;
   contentCreatorDir: string;
@@ -18,7 +20,7 @@ const REQUIRED = ['OPENROUTER_API_KEY', 'CONTENT_CREATOR_DIR', 'VAULT_DIR'] as c
 
 const DEFAULTS = {
   OPENROUTER_MODEL_FREE: 'nvidia/nemotron-3-ultra-550b-a55b:free',
-  OPENROUTER_MODEL_PAID: 'anthropic/claude-sonnet-5.5',
+  OPENROUTER_MODEL_PAID: 'anthropic/claude-sonnet-5.6',
   LOG_LEVEL: 'info',
 } as const;
 
@@ -59,10 +61,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
   }
 
+  const modelFree = env.OPENROUTER_MODEL_FREE?.trim() || DEFAULTS.OPENROUTER_MODEL_FREE;
+  const modelPaid = env.OPENROUTER_MODEL_PAID?.trim() || DEFAULTS.OPENROUTER_MODEL_PAID;
+  const geminiApiKey = env.GEMINI_API_KEY?.trim() || undefined;
+  const misspelt = [modelFree, modelPaid].find(misspeltGeminiId);
+  if (misspelt) {
+    throw new ConfigError(
+      `Model "${misspelt}" is not a valid Gemini id. Write it as ${misspelt.toLowerCase().replace('models/', '')}.`,
+    );
+  }
+  const geminiModel = [modelFree, modelPaid].find((model) => providerOf(model) === 'gemini');
+  if (geminiModel && !geminiApiKey) {
+    throw new ConfigError(`Missing GEMINI_API_KEY, needed by model ${geminiModel}. Add it to .env.`);
+  }
+
   return {
     openRouterApiKey: env.OPENROUTER_API_KEY!.trim(),
-    modelFree: env.OPENROUTER_MODEL_FREE?.trim() || DEFAULTS.OPENROUTER_MODEL_FREE,
-    modelPaid: env.OPENROUTER_MODEL_PAID?.trim() || DEFAULTS.OPENROUTER_MODEL_PAID,
+    ...(geminiApiKey ? { geminiApiKey } : {}),
+    modelFree,
+    modelPaid,
     contentCreatorDir,
     vaultDir,
     dbPath: env.SQUAREPILOT_DB_PATH?.trim() || path.join(os.homedir(), '.squarepilot', 'squarepilot.db'),

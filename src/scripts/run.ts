@@ -78,14 +78,18 @@ async function main(): Promise<void> {
 
     const llm = new LlmClient({
       apiKey: config.openRouterApiKey,
+      geminiApiKey: config.geminiApiKey,
       modelFree: config.modelFree,
       modelPaid: config.modelPaid,
+      fallbackBetweenTiers: true,
       db,
     });
     const visualDir = path.join(config.vaultDir, 'outputs', 'visuals', 'square-auto');
     const now = (): Date => new Date();
 
     const result = await runUpToDraft(db, config, { headed, llm, visualDir });
+    const fallbackNote = llm.fallbackNote();
+    if (fallbackNote) await tell(`SquarePilot: ${fallbackNote}`);
     const draftId = result.draftId;
     if (draftId === undefined || !result.context || statusOf(db, draftId) !== 'pending') {
       logger.info(

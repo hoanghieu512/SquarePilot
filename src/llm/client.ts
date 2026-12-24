@@ -1,14 +1,18 @@
 import type Database from 'better-sqlite3';
 import { createLogger } from '../utils/logger.js';
+import { GEMINI_OUTPUT_HEADROOM, PROVIDERS, geminiCostUsd, geminiEffort, providerOf } from './providers.js';
 
 const logger = createLogger('llm');
 
-const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-
 export type Tier = 'free' | 'paid';
+
+function otherTier(tier: Tier): Tier {
+  return tier === 'free' ? 'paid' : 'free';
+}
 
 export interface LlmOptions {
   apiKey: string;
+  geminiApiKey?: string;
   modelFree: string;
   modelPaid: string;
   db?: Database.Database;
@@ -16,9 +20,13 @@ export interface LlmOptions {
   maxAttempts?: number;
   /** Injectable so retry tests do not actually wait. */
   sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+  fallbackBetweenTiers?: boolean;
 }
 
 const DEFAULT_MAX_ATTEMPTS = 3;
+const DEFAULT_TIMEOUT_MS = 5 * 60_000;
+const MAX_ERROR_LENGTH = 800;
 
 /**
  * Reasoning models spend output tokens thinking before they answer. When the
@@ -75,12 +83,45 @@ interface OpenRouterResponse {
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
+    total_tokens?: number;
     cost?: number;
   };
-  error?: { message?: string };
+  error?: ProviderError | string;
+}
+
+interface ProviderError {
+  message?: unknown;
+  code?: number | string;
+  status?: string;
+  metadata?: unknown;
+}
+
+function parseBody(body: string): OpenRouterResponse | OpenRouterResponse[] | null {
+  try {
+    return JSON.parse(body) as OpenRouterResponse | OpenRouterResponse[] | null;
+  } catch {
+    return {};
+  }
+}
+
+function errorMessage(error: ProviderError | string | undefined): string {
+  const message = typeof error === 'string' ? error : error?.message;
+  if (message === undefined || message === null || message === '') return 'no error message';
+  return typeof message === 'string' ? message : JSON.stringify(message);
+}
+
+function errorDetail(error: ProviderError | string | undefined): string {
+  if (!error || typeof error === 'string') return '';
+  const { code, status, metadata } = error;
+  const known = Object.entries({ code, status, metadata }).filter(([, value]) => value !== undefined);
+  return known.length > 0 ? ` | ${JSON.stringify(Object.fromEntries(known))}` : '';
 }
 
 export class LlmError extends Error {
+  tier?: Tier;
+  timedOut = false;
+  filtered = false;
+
   constructor(
     message: string,
     readonly retryable: boolean,
@@ -103,13 +144,59 @@ export class LlmError extends Error {
  * scarce resource.
  */
 export class LlmClient {
+  private readonly failures: Record<Tier, string | null> = { free: null, paid: null };
+  private readonly standInCalls: Record<Tier, number> = { free: 0, paid: 0 };
+
   constructor(private readonly opts: LlmOptions) {}
+
+  fallbackNote(): string | null {
+    const notes = (['free', 'paid'] as const)
+      .filter((tier) => this.failures[tier] !== null && this.standInCalls[tier] > 0)
+      .map((tier) => {
+        const count = this.standInCalls[tier];
+        const calls = count === 1 ? '1 call' : `${count} calls`;
+        return `${this.modelFor(tier)} failed (${this.failures[tier]}); ${this.modelFor(otherTier(tier))} answered ${calls} instead.`;
+      });
+    return notes.length > 0 ? notes.join(' ') : null;
+  }
+
+  private hasFallback(): boolean {
+    return this.opts.fallbackBetweenTiers === true && this.opts.modelPaid !== this.opts.modelFree;
+  }
+
+  private async completeOnOtherTier(args: CompleteArgs, tier: Tier): Promise<CompleteResult> {
+    const result = await this.completeWithRetries({ ...args, tier: otherTier(tier) });
+    this.standInCalls[tier] += 1;
+    return result;
+  }
 
   modelFor(tier: Tier): string {
     return tier === 'paid' ? this.opts.modelPaid : this.opts.modelFree;
   }
 
   async complete(args: CompleteArgs): Promise<CompleteResult> {
+    const tier = args.tier ?? 'free';
+    const other = otherTier(tier);
+    const hasFallback = this.hasFallback();
+    if (hasFallback && this.failures[tier] !== null && this.failures[other] === null) {
+      return await this.completeOnOtherTier(args, tier);
+    }
+    try {
+      return await this.completeWithRetries(args);
+    } catch (err) {
+      if (!hasFallback || !(err instanceof LlmError) || err.truncated || args.signal?.aborted) throw err;
+      if (!err.filtered) {
+        this.failures[tier] = err.timedOut ? 'timeout' : err.status ? `HTTP ${err.status}` : 'no usable answer';
+      }
+      if (this.failures[other] !== null) throw err;
+      logger.warn(`${args.purpose}: ${this.modelFor(tier)} failed, using ${this.modelFor(other)}`, {
+        reason: err.message,
+      });
+      return await this.completeOnOtherTier(args, tier);
+    }
+  }
+
+  private async completeWithRetries(args: CompleteArgs): Promise<CompleteResult> {
     const maxAttempts = this.opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
     const sleep = this.opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
 
@@ -119,9 +206,11 @@ export class LlmClient {
         return await this.attempt(args);
       } catch (err) {
         if (!(err instanceof LlmError)) throw err;
+        err.tier = args.tier ?? 'free';
         lastError = err;
 
-        if (!err.retryable || attempt >= maxAttempts) break;
+        if (!err.retryable || attempt >= maxAttempts || args.signal?.aborted) break;
+        if (err.timedOut && this.hasFallback()) break;
 
         const delay = BACKOFF_MS[attempt - 1] ?? BACKOFF_MS[BACKOFF_MS.length - 1]!;
         logger.warn(`Attempt ${attempt}/${maxAttempts} failed, retrying in ${delay}ms`, {
@@ -135,13 +224,20 @@ export class LlmClient {
   }
 
   private redact(text: string): string {
-    const key = this.opts.apiKey;
-    return key ? text.split(key).join('[redacted]') : text;
+    return [this.opts.apiKey, this.opts.geminiApiKey]
+      .filter((key): key is string => Boolean(key))
+      .reduce((clean, key) => clean.split(key).join('[redacted]'), text);
   }
 
   private async attempt(args: CompleteArgs): Promise<CompleteResult> {
     const tier = args.tier ?? 'free';
     const model = this.modelFor(tier);
+    const provider = providerOf(model);
+    const { label, url } = PROVIDERS[provider];
+    const apiKey = provider === 'gemini' ? this.opts.geminiApiKey : this.opts.apiKey;
+    if (!apiKey && provider === 'gemini') {
+      throw new LlmError(`Model ${model} needs GEMINI_API_KEY`, false);
+    }
 
     const maxTokens = args.maxTokens ?? DEFAULT_MAX_TOKENS;
     let reasoning: { max_tokens: number } | { effort: string } | undefined;
@@ -163,42 +259,71 @@ export class LlmClient {
     if (args.system) messages.push({ role: 'system', content: args.system });
     messages.push({ role: 'user', content: args.user });
 
+    const effort = geminiEffort(args.reasoning);
+    const providerFields =
+      provider === 'gemini'
+        ? { ...(effort ? { reasoning_effort: effort } : {}) }
+        : {
+            ...(reasoning ? { reasoning } : {}),
+            temperature: args.temperature ?? 0.8,
+            usage: { include: true },
+          };
+    const timeout = AbortSignal.timeout(this.opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+
     let response: Response;
+    let body: string;
     try {
-      response = await fetch(OPENROUTER_URL, {
+      response = await fetch(url, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${this.opts.apiKey}`,
+          Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
           model,
           messages,
-          max_tokens: maxTokens,
-          ...(reasoning ? { reasoning } : {}),
-          temperature: args.temperature ?? 0.8,
-          usage: { include: true },
+          max_tokens: provider === 'gemini' ? maxTokens * GEMINI_OUTPUT_HEADROOM : maxTokens,
+          ...providerFields,
         }),
-        signal: args.signal ?? null,
+        signal: args.signal ? AbortSignal.any([args.signal, timeout]) : timeout,
       });
+      body = await response.text();
     } catch (err) {
       const message = this.redact(err instanceof Error ? err.message : String(err));
       this.record({ draftId: args.draftId, purpose: args.purpose, model, ok: false, error: message });
       // Connection-level failure: nothing reached the model, always worth another try.
-      throw new LlmError(`Request to OpenRouter failed: ${message}`, true);
+      const failure = new LlmError(`Request to ${label} failed: ${message}`, true);
+      failure.timedOut = timeout.aborted;
+      throw failure;
     }
 
-    const raw = (await response.json().catch(() => ({}))) as OpenRouterResponse;
+    const parsed = parseBody(body);
+    const raw = (Array.isArray(parsed) ? parsed[0] : parsed) ?? {};
+    const promptTokens = raw.usage?.prompt_tokens ?? 0;
+    const visibleTokens = raw.usage?.completion_tokens ?? 0;
+    const outputTokens =
+      provider === 'gemini'
+        ? Math.max(visibleTokens, (raw.usage?.total_tokens ?? 0) - promptTokens)
+        : visibleTokens;
+    const costUsd =
+      provider === 'gemini' ? geminiCostUsd(model, promptTokens, outputTokens) : (raw.usage?.cost ?? 0);
 
     if (!response.ok || raw.error) {
       // Provider error text is stored and can reach the approval chat; a
       // provider that echoes the key must not put it there.
-      const message = this.redact(raw.error?.message ?? `HTTP ${response.status}`);
-      this.record({ draftId: args.draftId, purpose: args.purpose, model, ok: false, error: message });
+      const status = response.ok ? Number(typeof raw.error === 'object' ? raw.error.code : undefined) || response.status : response.status;
+      const message = this.redact(errorMessage(raw.error));
+      this.record({
+        draftId: args.draftId,
+        purpose: args.purpose,
+        model,
+        ok: false,
+        error: this.redact(`HTTP ${status}: ${message}${errorDetail(raw.error)}`).slice(0, MAX_ERROR_LENGTH),
+      });
       throw new LlmError(
-        `OpenRouter rejected the request: ${message}`,
-        isTransientStatus(response.status),
-        response.status,
+        `${label} rejected the request (HTTP ${status}): ${message}`,
+        isTransientStatus(status),
+        status,
       );
     }
 
@@ -223,14 +348,32 @@ export class LlmClient {
         purpose: args.purpose,
         model,
         ok: false,
-        promptTokens: raw.usage?.prompt_tokens ?? 0,
-        outputTokens: raw.usage?.completion_tokens ?? 0,
-        costUsd: raw.usage?.cost ?? 0,
+        promptTokens,
+        outputTokens,
+        costUsd,
         error: message + suffix,
       });
       // Deterministic: the same prompt will truncate again. Retrying only
       // burns free-tier slots. The caller handles it as a failed attempt.
       throw new LlmError(message, false, undefined, true);
+    }
+
+    const finishReason = choice?.finish_reason;
+    if (finishReason && finishReason !== 'stop') {
+      const message = `Model ${model} stopped early (${finishReason})`;
+      this.record({
+        draftId: args.draftId,
+        purpose: args.purpose,
+        model,
+        ok: false,
+        promptTokens,
+        outputTokens,
+        costUsd,
+        error: message,
+      });
+      const failure = new LlmError(message, finishReason === 'error');
+      failure.filtered = finishReason === 'content_filter';
+      throw failure;
     }
 
     const text = choice?.message?.content;
@@ -240,6 +383,9 @@ export class LlmClient {
         purpose: args.purpose,
         model,
         ok: false,
+        promptTokens,
+        outputTokens,
+        costUsd,
         error: 'empty completion',
       });
       // Seen under load alongside overload errors — worth one more attempt.
@@ -250,9 +396,9 @@ export class LlmClient {
       text,
       model,
       tier,
-      promptTokens: raw.usage?.prompt_tokens ?? 0,
-      outputTokens: raw.usage?.completion_tokens ?? 0,
-      costUsd: raw.usage?.cost ?? 0,
+      promptTokens,
+      outputTokens,
+      costUsd,
     };
 
     this.record({

@@ -87,7 +87,7 @@ export async function composeDraft(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     // Free first. The point of the project is to find out whether it suffices,
     // so paying on attempt one would destroy the measurement.
-    const tier: Tier = attempt === 1 ? 'free' : 'paid';
+    let tier: Tier = attempt === 1 ? 'free' : 'paid';
 
     let result;
     try {
@@ -99,8 +99,10 @@ export async function composeDraft(
         system: DRAFTER_SYSTEM,
         user: buildPrompt({ ...req, corrections }),
       });
+      tier = result.tier;
     } catch (err) {
       if (!(err instanceof LlmError) || !err.truncated) throw err;
+      tier = err.tier ?? tier;
       attempts.push({
         attempt,
         tier,

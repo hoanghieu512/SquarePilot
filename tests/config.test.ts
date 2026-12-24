@@ -52,6 +52,19 @@ describe('loadConfig', () => {
     expect(config.modelFree).toBe('some/other:free');
     expect(config.modelPaid).toBe('some/paid');
   });
+
+  it('needs GEMINI_API_KEY only when a tier names a Gemini model', () => {
+    expect(loadConfig(validEnv).geminiApiKey).toBeUndefined();
+    const env = { ...validEnv, OPENROUTER_MODEL_FREE: 'gemini-4-hydrogen' };
+    expect(() => loadConfig(env)).toThrow(/GEMINI_API_KEY/);
+    expect(loadConfig({ ...env, GEMINI_API_KEY: ' gm ' }).geminiApiKey).toBe('gm');
+  });
+
+  it.each(['models/gemini-4-hydrogen', 'Gemini-4-hydrogen'])('rejects the misspelt Gemini id %s', (id) => {
+    expect(() => loadConfig({ ...validEnv, GEMINI_API_KEY: 'gm', OPENROUTER_MODEL_PAID: id })).toThrow(
+      /gemini-4-hydrogen/,
+    );
+  });
 });
 
 describe('loadZaloConfig', () => {

@@ -191,6 +191,35 @@ describe('buildPrompt', () => {
 });
 
 describe('composeDraft', () => {
+  it('records the tier that really wrote the draft when the first model fell back', async () => {
+    const answers = [
+      { status: 404, body: { error: { message: 'gone' } } },
+      { status: 200, body: { choices: [{ message: { content: GOOD } }] } },
+      { status: 200, body: { choices: [{ message: { content: PASS } }] } },
+    ];
+    let i = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const a = answers[Math.min(i++, answers.length - 1)]!;
+        return new Response(JSON.stringify(a.body), { status: a.status });
+      }),
+    );
+    const llm = new LlmClient({
+      apiKey: 'k',
+      modelFree: 'm:free',
+      modelPaid: 'm-paid',
+      maxAttempts: 1,
+      fallbackBetweenTiers: true,
+      sleep: async () => {},
+    });
+    const out = await composeDraft(req(), { llm, recent: [] });
+
+    expect(out.ok).toBe(true);
+    expect(out.tier).toBe('paid');
+    expect(out.attempts[0]!.tier).toBe('paid');
+  });
+
   it('passes on the first attempt using the free tier', async () => {
     const { client } = queueLlm([GOOD, PASS]);
     const out = await composeDraft(req(), { llm: client, recent: [] });
@@ -350,7 +379,7 @@ describe('composeDraft', () => {
   });
 
   describe('truncated drafter call', () => {
-    type Args = { purpose: string; user: string };
+    type Args = { purpose: string; user: string; tier: 'free' | 'paid' };
     function fakeLlm(draftSteps: ('truncate' | 'plain-error' | 'ok')[]): {
       llm: LlmClient;
       drafts: string[];
@@ -365,7 +394,7 @@ describe('composeDraft', () => {
             d++;
             if (step === 'truncate') throw new LlmError('truncated', false, undefined, true);
             if (step === 'plain-error') throw new LlmError('boom', false);
-            return { text: GOOD };
+            return { text: GOOD, tier: args.tier };
           }
           return { text: PASS };
         }),
@@ -380,6 +409,14 @@ describe('composeDraft', () => {
         (c) => (c[0] as Args).purpose === 'draft',
       )![0];
       expect(draftCall).toMatchObject({ maxTokens: 6144, reasoning: { maxTokens: 2048 } });
+    });
+
+    it('blames the tier that was cut off when the first model had fallen back', async () => {
+      const cutOff = new LlmError('truncated', false, undefined, true);
+      cutOff.tier = 'paid';
+      const llm = { complete: vi.fn().mockRejectedValue(cutOff) } as unknown as LlmClient;
+      const out = await composeDraft(req(), { llm, recent: [], maxAttempts: 1 });
+      expect(out.attempts[0]).toMatchObject({ tier: 'paid', truncated: true });
     });
 
     it('counts it as one failed attempt and continues on the paid tier', async () => {

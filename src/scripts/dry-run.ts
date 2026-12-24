@@ -47,8 +47,10 @@ async function main(): Promise<void> {
     const llm = liveDraft
       ? new LlmClient({
           apiKey: config.openRouterApiKey,
+          geminiApiKey: config.geminiApiKey,
           modelFree: config.modelFree,
           modelPaid: config.modelPaid,
+          fallbackBetweenTiers: true,
           db,
         })
       : undefined;
@@ -120,6 +122,7 @@ async function main(): Promise<void> {
   if (liveLlm) {
     const llm = new LlmClient({
       apiKey: config.openRouterApiKey,
+      geminiApiKey: config.geminiApiKey,
       modelFree: config.modelFree,
       modelPaid: config.modelPaid,
       db,
