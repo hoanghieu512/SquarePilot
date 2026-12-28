@@ -2,7 +2,7 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type { VisualSchema } from '../compose/data-gate.js';
 import { alignVisualToDraft } from '../compose/visual-alignment.js';
-import { attentionPlan, type CardPlan, type CardPlanner } from '../compose/card-plan.js';
+import { attentionPlan, quotePlan, type CardPlan, type CardPlanner } from '../compose/card-plan.js';
 import { renderToFile, type RenderResult } from './render.js';
 
 /**
@@ -99,7 +99,8 @@ export function shownFocals(db: Database.Database, draftId: number): string[] {
     .prepare('SELECT schema_json FROM visuals WHERE draft_id = ? AND offered_at IS NOT NULL ORDER BY id ASC')
     .all(draftId) as { schema_json: string }[];
   return rows
-    .map((r) => (JSON.parse(r.schema_json) as Partial<VisualSchema>).focal_number)
+    .map((r) => JSON.parse(r.schema_json) as Partial<VisualSchema>)
+    .map((schema) => (schema.graphic?.kind === 'quote' ? schema.takeaway : schema.focal_number))
     .filter((f): f is string => typeof f === 'string' && f.length > 0);
 }
 
@@ -121,10 +122,11 @@ export interface DraftVisualInput {
 }
 
 function applyPlan(base: Partial<VisualSchema>, plan: CardPlan): Partial<VisualSchema> {
+  const { focal_subline: _oldLabel, ...rest } = base;
   return {
-    ...base,
+    ...rest,
     focal_number: plan.focal,
-    focal_subline: plan.label,
+    ...(plan.label ? { focal_subline: plan.label } : {}),
     graphic: plan.graphic,
     ...(plan.takeaway ? { takeaway: plan.takeaway } : {}),
     stat_tiles: (base.stat_tiles ?? []).filter((t) => t.label !== 'cited'),
@@ -144,17 +146,24 @@ export async function renderDraftVisual(
     (await input.plan?.({ body: input.body, currentYear, excludeFocal, draftId: input.draftId })) ??
     attentionPlan(input.body, { currentYear, excludeFocal });
 
-  let schema: Partial<VisualSchema>;
-  let changed: string[];
+  const planned = (chosen: CardPlan) => ({
+    schema: applyPlan(base, chosen),
+    changed: [`focal_number ${base.focal_number || '(none)'} -> ${chosen.focal || '(none)'} (${chosen.graphic.kind})`],
+  });
+  let drawn: { schema: Partial<VisualSchema>; changed: string[] };
   if (plan) {
-    schema = applyPlan(base, plan);
-    changed = [`focal_number ${base.focal_number ?? '(none)'} -> ${plan.focal} (${plan.graphic.kind})`];
+    drawn = planned(plan);
   } else {
     const aligned = alignVisualToDraft(base, input.body, { currentYear, excludeFocal });
-    if (!aligned.ok) return { ok: false, reason: aligned.reason };
-    schema = { ...aligned.schema, graphic: { kind: 'number' } };
-    changed = aligned.changed;
+    if (aligned.ok) {
+      drawn = { schema: { ...aligned.schema, graphic: { kind: 'number' } }, changed: aligned.changed };
+    } else {
+      const quote = quotePlan(input.body, { currentYear, excludeFocal });
+      if (!quote) return { ok: false, reason: aligned.reason };
+      drawn = planned(quote);
+    }
   }
+  const { schema, changed } = drawn;
 
   // One file per card, so a new visual never overwrites the one already on
   // the owner's phone and a rewrite never overwrites the draft it replaces.

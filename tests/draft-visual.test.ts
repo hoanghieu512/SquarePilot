@@ -84,4 +84,19 @@ describe('the card of a draft', () => {
     expect(drawn[1]!.takeaway).toBeUndefined();
     expect(drawn[1]!.footer_source).toMatch(/^DATA:/);
   });
+
+  it('shows a sentence of the post, never a year, when the post has no number to show', async () => {
+    const body = '#Tag\n\nDrafts are due by January 2027.\n\nA target is not a plan.';
+    db.prepare('UPDATE drafts SET body = ? WHERE id = ?').run(body, draftId);
+    await renderDraftVisual(db, { ...input(), body });
+    expect(drawn[0]).toMatchObject({ focal_number: '', takeaway: 'A target is not a plan.', graphic: { kind: 'quote' } });
+    expect(drawn[0]!.focal_subline).toBeUndefined();
+
+    db.prepare(`UPDATE visuals SET image_url = 'https://x', offered_at = ?`).run(NOW.toISOString());
+    await renderNewVisual(db, draftId, { visualDir: '/v', now: NOW, render });
+    expect(drawn[1]).toMatchObject({ takeaway: 'Drafts are due by January 2027.', graphic: { kind: 'quote' } });
+
+    db.prepare(`UPDATE visuals SET image_url = 'https://x', offered_at = ?`).run(NOW.toISOString());
+    expect((await renderNewVisual(db, draftId, { visualDir: '/v', now: NOW, render })).ok).toBe(false);
+  });
 });

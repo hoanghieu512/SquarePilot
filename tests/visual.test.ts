@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import satori from 'satori';
 import { LayoutError, VISUAL_TYPES, assertCaps, buildCard } from '../src/visual/layout.js';
 import { MAX_BYTES, loadIcon, renderVisual } from '../src/visual/render.js';
 import { CANVAS, MOOD_STYLES, PALETTE } from '../src/visual/palette.js';
@@ -289,6 +290,53 @@ describe('the drawing', () => {
     expect(() => assertCaps(schema({ takeaway: 'x'.repeat(CAPS.takeaway + 1) }))).toThrow(/takeaway/);
   });
 
+  const quoted = (takeaway: string) =>
+    schema({ risk_bar: undefined, focal_number: '', focal_subline: undefined, takeaway, graphic: { kind: 'quote' } });
+
+  it('puts a quote in the panel, once, with no empty number above it', () => {
+    const card = buildCard(quoted('A target is not a plan.'));
+    expect(JSON.stringify(card).split('A target is not a plan.')).toHaveLength(2);
+    expect(JSON.stringify(card)).not.toContain('"children":""');
+    expect(JSON.stringify(card)).toContain('137.3K views');
+  });
+
+  it('draws the views per post of the tag under a quote, or the lens icon when there is one', () => {
+    const plain = buildCard(quoted('A target is not a plan.'));
+    expect(filled(plain, PALETTE.ink)).toHaveLength(72);
+    expect(JSON.stringify(plain)).toContain('1 post');
+    const withIcon = buildCard(quoted('A target is not a plan.'), { icon: 'data:image/png;base64,AAAA' });
+    expect(filled(withIcon, PALETTE.ink)).toHaveLength(0);
+    expect(JSON.stringify(withIcon)).toContain('base64,AAAA');
+  });
+
+  it.each([
+    ['a two-line headline', 'HOW HIGH CAN BTC GO IN 2027?', undefined, false],
+    ['a full headline and an icon', 'MICRON SECOND QUARTER GUIDES', 'AND MEMORY DEMAND IN DECEMBE', true],
+  ])('keeps the longest quotes clear of the rest of the card, under %s', async (_name, headline_1, headline_2, icon) => {
+    const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    for (const quote of [
+      "I wouldn't accept any 2027 call, high or low, until it says what would prove it wrong.",
+      'Institutional decentralization misunderstandings overwhelmingly mischaracterize markets.',
+      'Whale money moved, women who mine watched memes, markets went mum: who knows what we own.',
+    ]) {
+      const boxes: { text: string; top: number; bottom: number; right: number }[] = [];
+      const card = buildCard({ ...quoted(quote), headline_1, headline_2 }, icon ? { icon: PIXEL } : {});
+      await satori(card as never, {
+        width: CANVAS.width,
+        height: CANVAS.height,
+        fonts: loadFonts(),
+        onNodeDetected: (n) =>
+          boxes.push({ text: String(n.textContent ?? ''), top: n.top, bottom: n.top + n.height, right: n.left + n.width }),
+      });
+      const box = (text: string) => boxes.find((b) => b.text === text)!;
+      const headline = box([headline_1, headline_2].filter(Boolean).join(' '));
+      expect(headline.bottom - headline.top).toBeGreaterThan(120);
+      expect(box(quote).top).toBeGreaterThan(headline.bottom);
+      expect(box(quote).bottom).toBeLessThan(box('137.3K views / 1.9K posts').top);
+      expect(box('DATA: Binance Square · 2026-09-30').bottom).toBeLessThanOrEqual(CANVAS.height);
+    }
+  }, 60_000);
+
   it('keeps the attention figures in sight when the number stands alone', () => {
     expect(JSON.stringify(buildCard(schema()))).toContain('137.3K views');
   });
@@ -299,6 +347,7 @@ describe('the drawing', () => {
       schema({ graphic: { kind: 'count', part: 9, whole: 11 } }),
       schema({ graphic: { kind: 'compare', other: '$200B', otherLabel: 'disappeared', share: 0.0093 } }),
       schema({ graphic: { kind: 'number' } }),
+      quoted('A target is not a plan.'),
     ]) {
       expect((await renderVisual(s)).bytes).toBeLessThan(MAX_BYTES);
     }

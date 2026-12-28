@@ -1,5 +1,5 @@
 import { CANVAS, FOOTER_PADDING, MOOD_STYLES, PADDING, PALETTE, type Mood } from './palette.js';
-import { CAPS, type VisualSchema } from '../compose/data-gate.js';
+import { CAPS, type CardGraphic, type VisualSchema } from '../compose/data-gate.js';
 
 /** The eight types defined in §8 of the visual guidelines. */
 export const VISUAL_TYPES = [
@@ -87,6 +87,7 @@ const DETAIL_SIZE = 26;
 const FOOTER_HEIGHT = 28;
 const FOCAL_MAX_SIZE = { drawn: 250, alone: 340 } as const;
 const COMPARE_TEXT = { caption: 270, focal: 160, gap: 24 } as const;
+const QUOTE = { max: 104, min: 40, lineHeight: 1.12, glyphEm: 0.66, drawing: 260 } as const;
 const DRAWING_HEIGHT = { min: 150, max: 330 } as const;
 const DOT_BUDGET = 256;
 const DOT_STEPS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000];
@@ -99,6 +100,36 @@ const GLYPH_EM: Record<string, number> = { '.': 0.3, ',': 0.3, ' ': 0.3, '1': 0.
 function focalSize(text: string, max: number): number {
   const em = [...text].reduce((sum, ch) => sum + (GLYPH_EM[ch] ?? 0.68), 0);
   return Math.min(max, Math.floor(PANEL_WIDTH / em));
+}
+
+function wrappedLines(text: string, charsPerLine: number): number {
+  let count = 1;
+  let used = 0;
+  for (const word of text.split(' ')) {
+    if (word.length > charsPerLine) return Infinity;
+    const next = used === 0 ? word.length : used + 1 + word.length;
+    if (next > charsPerLine) count++;
+    used = next > charsPerLine ? word.length : next;
+  }
+  return count;
+}
+
+function quoteSize(text: string, height: number): number {
+  for (let size = QUOTE.max; size > QUOTE.min; size -= 2) {
+    const charsPerLine = Math.floor(PANEL_WIDTH / (size * QUOTE.glyphEm));
+    if (wrappedLines(text, charsPerLine) * size * QUOTE.lineHeight <= height) return size;
+  }
+  return QUOTE.min;
+}
+
+function quoteHeight(headline: string): number {
+  const around = [
+    lines(headline, HEADLINE.charsPerLine) * HEADLINE.size * HEADLINE.lineHeight + CARD_GAP,
+    FOOTER_HEIGHT + CARD_GAP,
+    2 * (PADDING + PANEL.border + PANEL.padY + PANEL.gap),
+    QUOTE.drawing + DETAIL_SIZE * LABEL.lineHeight,
+  ];
+  return CANVAS.height - around.reduce((sum, h) => sum + h, 0);
 }
 
 function lines(text: string, charsPerLine: number): number {
@@ -159,8 +190,24 @@ function shapeGrid(colors: string[], height: number, maxCell: number, fill: numb
   });
 }
 
+const TILE_SCALE: Record<string, number> = { K: 1e3, M: 1e6, B: 1e9 };
+
+function tileCount(value: string): number {
+  const m = value.match(/^([\d.,]+)([KMB]?)$/);
+  return m ? Number(m[1]!.replace(/,/g, '')) * (TILE_SCALE[m[2]!] ?? 1) : NaN;
+}
+
+function attentionGraphic(schema: VisualSchema): CardGraphic | null {
+  const tile = (label: string): string => schema.stat_tiles.find((t) => t.label === label)?.value ?? '';
+  const [views, posts] = [tile('views'), tile('posts')];
+  const many = tileCount(views) / tileCount(posts);
+  if (!Number.isFinite(many) || many < 3) return null;
+  return { kind: 'ratio', many, total: `${views} views`, base: `${posts} posts`, one: '1 post', unit: 'views' };
+}
+
 function drawing(schema: VisualSchema, hot: string, height: number, icon: string | undefined): Node[] {
-  const graphic = schema.graphic ?? { kind: 'number' };
+  const attention = schema.graphic?.kind === 'quote' && !icon ? attentionGraphic(schema) : null;
+  const graphic = attention ?? schema.graphic ?? { kind: 'number' };
   switch (graphic.kind) {
     case 'ratio': {
       const step = DOT_STEPS.find((s) => graphic.many / s <= DOT_BUDGET) ?? DOT_STEPS[DOT_STEPS.length - 1]!;
@@ -204,6 +251,7 @@ function drawing(schema: VisualSchema, hot: string, height: number, icon: string
         row(amounts.map((a) => a.node), { alignItems: 'flex-end', justifyContent: 'space-between', gap: COMPARE_TEXT.gap }),
       ];
     }
+    case 'quote':
     case 'number': {
       const attention = schema.stat_tiles.map((t) => `${t.value} ${t.label}`).join(' / ');
       const image = el('img', {
@@ -221,12 +269,14 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
   assertCaps(schema);
   const mood = MOOD_STYLES[schema.mood_variant as Mood] ?? MOOD_STYLES.neutral;
   const headlineText = [schema.headline_1, schema.headline_2].filter(Boolean).join(' ');
-  const barText = schema.takeaway ?? schema.risk_bar ?? '';
+  const quote = schema.graphic?.kind === 'quote' ? (schema.takeaway ?? '') : '';
+  const barText = quote ? '' : (schema.takeaway ?? schema.risk_bar ?? '');
   const label = schema.focal_subline ?? '';
-  const size = focalSize(
-    schema.focal_number,
-    (schema.graphic?.kind ?? 'number') === 'number' && !assets.icon ? FOCAL_MAX_SIZE.alone : FOCAL_MAX_SIZE.drawn,
-  );
+  const alone = (schema.graphic?.kind ?? 'number') === 'number' && !assets.icon;
+  const quoteRoom = quoteHeight(headlineText);
+  const size = quote
+    ? quoteSize(quote, quoteRoom)
+    : focalSize(schema.focal_number, alone ? FOCAL_MAX_SIZE.alone : FOCAL_MAX_SIZE.drawn);
 
   const headline = el('div', {
     style: {
@@ -264,11 +314,11 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
       fontFamily: 'Display',
       fontSize: size,
       fontWeight: 900,
-      color: mood.focal,
-      lineHeight: 1,
-      letterSpacing: -4,
+      color: quote ? PALETTE.ink : mood.focal,
+      lineHeight: quote ? QUOTE.lineHeight : 1,
+      letterSpacing: quote ? -1 : -4,
     },
-    children: schema.focal_number,
+    children: quote || schema.focal_number,
   });
 
   const subline = el('div', {
@@ -284,7 +334,9 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
     children: label,
   });
 
-  const height = drawingHeight({ headline: headlineText, bar: barText, label }, size);
+  const height = quote
+    ? QUOTE.drawing
+    : drawingHeight({ headline: headlineText, bar: barText, label }, size);
   const panel = el('div', {
     style: {
       display: 'flex',

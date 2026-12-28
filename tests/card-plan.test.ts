@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { attentionPlan, createCardPlanner, postSentences, verifyPlan } from '../src/compose/card-plan.js';
+import { attentionPlan, createCardPlanner, quotePlan, postSentences, verifyPlan } from '../src/compose/card-plan.js';
 import { LlmError, type LlmClient } from '../src/llm/client.js';
 
 const RATIO_BODY = [
@@ -217,6 +217,65 @@ describe('verifyPlan', () => {
     expect(r).toMatchObject({ ok: true, plan: { focal: '10 of 11', graphic: { kind: 'count', part: 10, whole: 11 } } });
   });
 
+  const SPLIT =
+    'Among the 10 top posts here, "bitcoin" shows up in 9. "Recovery" shows up in 8, and so does "bernstein".';
+
+  it.each([
+    [9, 'top posts mention bitcoin'],
+    [8, 'top posts mention recovery'],
+  ])('accepts a count of %i whose total is given once, for the whole paragraph', (part, label) => {
+    expect(check({ kind: 'count', part, whole: 10, label }, SPLIT)).toMatchObject({
+      ok: true,
+      plan: { focal: `${part} of 10`, claimed: false, graphic: { kind: 'count', part, whole: 10 } },
+    });
+  });
+
+  it('keeps the word counted in one sentence off the number of the next', () => {
+    expect(check({ kind: 'count', part: 8, whole: 10, label: 'top posts mention bitcoin' }, SPLIT).ok).toBe(false);
+  });
+
+  it.each([
+    ['a part the post does not give', 7, 10, SPLIT],
+    ['a total the post does not give', 9, 12, SPLIT],
+    ['a part of a nearer total', 3, 10, 'Among the 10 top posts, few agree. I read 5 older posts, and "bitcoin" shows up in 3.'],
+    ['a total named only after the part', 3, 10, 'It shows up in 3. Among the 10 top posts, few agree.'],
+    ['a part that is an amount', 9, 10, 'Among the 10 top posts, one saw a gain in 9 million tokens.'],
+    ['a part that is a percentage', 9, 10, 'Among the 10 top posts, one saw a rise in 9% of coins.'],
+    ['a part that counts something else', 9, 10, 'Among the 10 top posts, one saw a rally in 9 days.'],
+  ])('refuses %s', (_name, part, whole, text) => {
+    expect(check({ kind: 'count', part, whole, label: 'top posts' }, text).ok).toBe(false);
+  });
+
+  it('refuses a total from another paragraph', () => {
+    const body = '#T\n\nI read the 10 top posts.\n\n"Bitcoin" shows up in 9.\n\nDates are not.';
+    expect(verifyPlan({ kind: 'count', part: 9, whole: 10, label: 'bitcoin shows', takeaway: [3] }, body, opts).ok).toBe(false);
+  });
+
+  it('takes a sentence of the post when no number is worth the card, and not the same one twice', () => {
+    const plan = { kind: 'quote', takeaway: [2] };
+    const text = 'Drafts are due by January 2027.';
+    expect(check(plan, text)).toEqual({
+      ok: true,
+      plan: { focal: '', label: '', takeaway: 'Dates are not.', claimed: false, graphic: { kind: 'quote' } },
+    });
+    expect(check(plan, text, { excludeFocal: ['Dates are not.'] }).ok).toBe(false);
+    expect(check({ ...plan, takeaway: [9] }, text).ok).toBe(false);
+  });
+
+  it('refuses a quote while the post has a count or views per post left to draw', () => {
+    const quote = { kind: 'quote' };
+    expect(check(quote, SPLIT)).toEqual({ ok: false, reason: 'the post has something to draw: 9 of 10, 8 of 10' });
+    expect(check(quote, SPLIT, { excludeFocal: ['9 of 10', '8 of 10'] }).ok).toBe(true);
+    expect(check(quote, 'The tag has 61,244 views across 241 posts, or 254 views per post.').ok).toBe(false);
+  });
+
+  it('refuses a long quote when the post has a short one, and takes it when there is none', () => {
+    const long = 'A target with no failure condition cannot be checked until it is too late to act.';
+    const quote = { kind: 'quote', takeaway: [1] };
+    expect(verifyPlan(quote, `#T\n\n${long}\n\nWaiting is not analysis.`, opts).ok).toBe(false);
+    expect(verifyPlan(quote, `#T\n\n${long}`, opts).ok).toBe(true);
+  });
+
   it('refuses a count the post does not make', () => {
     const plan = { kind: 'count', part: 9, whole: 11, label: 'top posts say "berkshire"', takeaway: [3] };
     expect(verifyPlan(plan, COUNT_BODY, opts).ok).toBe(false);
@@ -284,9 +343,10 @@ describe('createCardPlanner', () => {
     expect(complete.mock.calls[0]![0]).toMatchObject({ purpose: 'card-plan', tier: 'free', draftId: 7 });
   });
 
-  it('asks again with the reason, then gives up', async () => {
+  it('asks again with the reason, then draws the views per post', async () => {
     const complete = vi.fn(async () => ({ text: good.replace('254', '999') }));
-    expect(await planner(complete)({ body: RATIO_BODY, currentYear: 2026, excludeFocal: [] })).toBeNull();
+    const plan = await planner(complete)({ body: RATIO_BODY, currentYear: 2026, excludeFocal: [] });
+    expect(plan).toMatchObject({ focal: '254', graphic: { kind: 'ratio' } });
     expect(complete).toHaveBeenCalledTimes(2);
     expect((complete.mock.calls[1]![0] as { user: string }).user).toContain('999');
   });
@@ -305,12 +365,40 @@ describe('createCardPlanner', () => {
     expect(plan?.takeaway).toBeUndefined();
   });
 
+  it('shows the sentence the model chose when both its numbers are refused', async () => {
+    const body = '#T\n\nDrafts are due by January 2027.\n\nDates are not.';
+    const text = JSON.stringify({ kind: 'number', focal: '2027', label: 'drafts', takeaway: [2] });
+    const plan = await planner(vi.fn(async () => ({ text })))({ body, currentYear: 2026, excludeFocal: [] });
+    expect(plan).toMatchObject({ takeaway: 'Dates are not.', graphic: { kind: 'quote' } });
+  });
+
+  it('tells the model which counts it can draw', async () => {
+    const body = '#T\n\nAmong the 10 top posts, "bitcoin" shows up in 9.\n\nDates are not.';
+    const complete = vi.fn(async () => ({ text: '{}' }));
+    await planner(complete)({ body, currentYear: 2026, excludeFocal: [] });
+    expect((complete.mock.calls[0]![0] as { user: string }).user).toContain('9 of 10');
+  });
+
   it('never loses the post to a failed call', async () => {
     const complete = vi.fn(async () => {
       throw new LlmError('down', false);
     });
     expect(await planner(complete)({ body: RATIO_BODY, currentYear: 2026, excludeFocal: [] })).toBeNull();
     expect(complete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('quotePlan', () => {
+  const body = '#T\n\nWho wins in 2027?\n\nA target is not a plan. No.\n\n*Not financial advice.*';
+  it('takes the last full sentence that is not a question, with no model', () => {
+    expect(quotePlan(body, opts)).toMatchObject({ takeaway: 'A target is not a plan.', graphic: { kind: 'quote' } });
+  });
+  it('prefers a short sentence to a later long one', () => {
+    const long = 'A target with no failure condition cannot be checked until it is too late to act.';
+    expect(quotePlan(`#T\n\nWaiting is not analysis.\n\n${long}`, opts)?.takeaway).toBe('Waiting is not analysis.');
+  });
+  it('gives nothing once every sentence was shown', () => {
+    expect(quotePlan(body, { ...opts, excludeFocal: ['A target is not a plan.'] })).toBeNull();
   });
 });
 

@@ -156,9 +156,8 @@ describe('alignVisualToDraft', () => {
       expect(r.ok && r.schema.focal_number).toBe('160.5');
     });
 
-    it('uses a year only when the draft has no other figure, rather than losing the post', () => {
-      const r = alignVisualToDraft({ ...base, focal_number: '99%' }, 'Drafts are due by January 2027.', opts);
-      expect(r.ok && r.schema.focal_number).toBe('2027');
+    it('gives no focal number when a year is the only figure in the draft', () => {
+      expect(alignVisualToDraft({ ...base, focal_number: '99%' }, 'Drafts are due by January 2027.', opts).ok).toBe(false);
     });
 
     it('drops a cited tile whose figure the caption already gives', () => {

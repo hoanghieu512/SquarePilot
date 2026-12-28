@@ -78,7 +78,7 @@ describe('createSessionHandlers', () => {
   });
 
   describe('newVisual', () => {
-    it('puts each figure of the draft on the card in turn, then says there are no more', async () => {
+    it('puts each figure of the draft on the card in turn, then a sentence, then says there are no more', async () => {
       const id = seedDraft(db, { body: '#BTCHolds\n\nVolume rose 12% while price held $68k.' });
       seedVisual(db, id);
       const h = handlers();
@@ -93,6 +93,18 @@ describe('createSessionHandlers', () => {
 
       // The session uploads and offers the new card before the next request.
       db.prepare(`UPDATE visuals SET image_url = 'https://x/v2.png', offered_at = ? WHERE draft_id = ?`).run(
+        NOW.toISOString(),
+        id,
+      );
+      await h.newVisual(id);
+      const last = db.prepare('SELECT schema_json FROM visuals WHERE draft_id = ? ORDER BY id DESC').get(id) as {
+        schema_json: string;
+      };
+      expect(JSON.parse(last.schema_json)).toMatchObject({
+        graphic: { kind: 'quote' },
+        takeaway: 'Volume rose 12% while price held $68k.',
+      });
+      db.prepare(`UPDATE visuals SET image_url = 'https://x/v3.png', offered_at = ? WHERE draft_id = ?`).run(
         NOW.toISOString(),
         id,
       );

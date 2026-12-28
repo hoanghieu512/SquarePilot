@@ -146,9 +146,10 @@ function gatesLine(d: DraftRow): string {
 
 function visualLine(fileName: string, schema: Partial<VisualSchema>): string {
   const tiles = (schema.stat_tiles ?? []).map((t) => `${t.label.toUpperCase()} ${t.value}`).join(' · ');
+  const main = schema.graphic?.kind === 'quote' ? `quote "${schema.takeaway ?? ''}"` : `focal "${schema.focal_number ?? ''}"`;
   return (
     `[visual: ${fileName}, ${schema.visual_type ?? 'macro_card'} ${schema.mood_variant ?? 'neutral'}, ` +
-    `focal "${schema.focal_number ?? ''}"${tiles ? `, tiles ${tiles}` : ''}]`
+    `${main}${tiles ? `, tiles ${tiles}` : ''}]`
   );
 }
 

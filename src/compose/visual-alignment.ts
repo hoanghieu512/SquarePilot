@@ -150,9 +150,7 @@ export function alignVisualToDraft(
 ): AlignResult {
   const changed: string[] = [];
   const out: Partial<VisualSchema> = { ...schema };
-  const stated = extractFigures(body, { currentYear: opts.currentYear });
-  const quantities = stated.filter((f) => !BARE_YEAR.test(f.raw));
-  const draft = quantities.length > 0 ? quantities : stated;
+  const draft = extractFigures(body, { currentYear: opts.currentYear }).filter((f) => !BARE_YEAR.test(f.raw));
   const excluded = new Set(opts.excludeFocal ?? []);
   const wasShown = (f: Figure): boolean => excluded.has(f.raw) || excluded.has(compactFigure(f.raw));
 

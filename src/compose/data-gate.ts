@@ -11,7 +11,8 @@ export type CardGraphic =
   | { kind: 'ratio'; many: number; total: string; base: string; one: string; unit: string }
   | { kind: 'count'; part: number; whole: number }
   | { kind: 'compare'; other: string; otherLabel: string; share: number }
-  | { kind: 'number' };
+  | { kind: 'number' }
+  | { kind: 'quote' };
 
 /** Mirrors §7 of visual-guidelines-retro-vintage.md. Field names match the file. */
 export interface VisualSchema {
