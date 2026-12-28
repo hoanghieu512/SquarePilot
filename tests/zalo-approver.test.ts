@@ -1108,7 +1108,7 @@ describe('zalo-approver and approval-store', () => {
         expect(row(id).status).toBe('pending');
       });
 
-      it('checks the daily cap again after the wait', async () => {
+      it('checks again after the wait whether publishing is blocked', async () => {
         const id = insertDraft();
         let blocked: string | null = null;
         await handleUpdate(
@@ -1116,7 +1116,7 @@ describe('zalo-approver and approval-store', () => {
             ...deps,
             publishBlocked: () => blocked,
             waitOnline: async () => {
-              blocked = 'capped';
+              blocked = 'blocked';
               return true;
             },
           },

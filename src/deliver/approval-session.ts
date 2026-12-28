@@ -6,9 +6,9 @@ import { withdrawDraft } from '../compose/compose-draft.js';
 import { latestOfferedVisual, latestVisual, markVisualOffered, setVisualImageUrl } from '../visual/draft-visual.js';
 import { createLogger } from '../utils/logger.js';
 import { APPROVAL_TTL_HOURS, approvalEndsAt, expireStale, statusOf } from './approval-store.js';
-import { dailyCapReason, vietnamTime } from './daily-cap.js';
 import { loadDraftCard } from './draft-card.js';
 import { draftCode } from './draft-code.js';
+import { vietnamTime } from '../utils/vietnam-time.js';
 import type { ZaloApi } from './zalo-api.js';
 import { pollLoop, sendForApproval, type ApproverDeps, type PollGap } from './zalo-approver.js';
 
@@ -130,13 +130,8 @@ export async function runApprovalSession(deps: SessionDeps, draftIds: number[]):
       return offeredAt !== undefined && offeredAt !== null && offeredAt > at.toISOString();
     },
     onPublish: (id) => deps.handlers.publish(id),
-    publishBlocked: () => {
-      if (!deps.publishEnabled) {
-        return 'publishing is off for this run (start with --publish to post). The draft stays pending';
-      }
-      const capped = dailyCapReason(deps.db, deps.now());
-      return capped ? `${capped}. The draft stays pending; send b to drop it` : null;
-    },
+    publishBlocked: () =>
+      deps.publishEnabled ? null : 'publishing is off for this run (start with --publish to post). The draft stays pending',
     onRewrite: async (id) => {
       const replacement = await deps.handlers.rewrite(id);
       active.add(replacement);

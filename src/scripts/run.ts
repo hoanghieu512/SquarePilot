@@ -8,7 +8,6 @@ import { createCardPlanner } from '../compose/card-plan.js';
 import { createSquareClient, resolveSquareKey, type SquareClient } from '../client/square-client.js';
 import { createZaloApi, DEFAULT_API_BASE, type ZaloApi } from '../deliver/zalo-api.js';
 import { noPostReport } from '../deliver/run-report.js';
-import { dailyCapReason, vietnamTime } from '../deliver/daily-cap.js';
 import { statusOf } from '../deliver/approval-store.js';
 import { runApprovalSession } from '../deliver/approval-session.js';
 import { createSessionHandlers } from '../deliver/session-handlers.js';
@@ -79,15 +78,6 @@ async function main(): Promise<void> {
     if (!(await waitForNetwork({ attempts: STARTUP_NETWORK_PROBES }))) {
       logger.error('No network, so this run collected nothing');
       process.exitCode = 1;
-      return;
-    }
-
-    // Checked before collecting anything, so a capped run costs nothing.
-    // A trial run cannot post, so the cap does not stop it.
-    const capped = publishEnabled ? dailyCapReason(db, new Date()) : null;
-    if (capped) {
-      logger.info(`No run: ${capped}`);
-      await tell(`SquarePilot ${vietnamTime(new Date())}: no run, ${capped}.`);
       return;
     }
 
