@@ -1,0 +1,322 @@
+import { describe, expect, it, vi } from 'vitest';
+import { attentionPlan, createCardPlanner, postSentences, verifyPlan } from '../src/compose/card-plan.js';
+import { LlmError, type LlmClient } from '../src/llm/client.js';
+
+const RATIO_BODY = [
+  '#BTCNears$50K',
+  '',
+  'A lot of people are watching $BTC near $50K. The tag has 61,244 views across just 241 posts. That comes out to 254 views per post.',
+  '',
+  "The attention is already here. The confidence isn't. That's the whole signal.",
+  '',
+  '*Not financial advice.*',
+].join('\n');
+const COUNT_BODY = [
+  '#Tag',
+  '',
+  'Ten of the 11 top posts under this hashtag say "berkshire". 3 of 5 say "value".',
+  '',
+  "That's one script running down the feed.",
+].join('\n');
+const COMPARE_BODY = [
+  '#Tag',
+  '',
+  'Another top post says more than $200 BILLION has disappeared, with approximately $1.86 BILLION in positions liquidated. It joined in 2021. Volume rose 12% and then 13%.',
+  '',
+  'One is a scoreboard. The other is a mechanism.',
+].join('\n');
+const opts = { currentYear: 2026 };
+const at = (body: string, text: string) => postSentences(body).findIndex((s) => s.text === text) + 1;
+
+describe('postSentences', () => {
+  it('numbers the sentences of the post without its hashtag line and disclaimer', () => {
+    const texts = postSentences(RATIO_BODY).map((s) => s.text);
+    expect(texts[0]).toBe('A lot of people are watching $BTC near $50K.');
+    expect(texts.at(-1)).toBe("That's the whole signal.");
+    expect(texts).toHaveLength(6);
+  });
+});
+
+describe('verifyPlan', () => {
+  const ratio = {
+    kind: 'ratio',
+    focal: '254',
+    label: 'views per post',
+    total: '61,244 views',
+    base: '241 posts',
+    takeaway: [at(RATIO_BODY, 'The attention is already here.'), at(RATIO_BODY, "The confidence isn't.")],
+  };
+
+  it('accepts a ratio whose arithmetic holds, with the takeaway in the words of the post', () => {
+    expect(verifyPlan(ratio, RATIO_BODY, opts)).toEqual({
+      ok: true,
+      plan: {
+        focal: '254',
+        label: 'views per post',
+        takeaway: "The attention is already here. The confidence isn't.",
+        claimed: false,
+        graphic: { kind: 'ratio', many: 61244 / 241, total: '61,244 views', base: '241 posts', one: '1 post', unit: 'views' },
+      },
+    });
+  });
+
+  it.each([
+    ['a total the post does not state', { total: '71,244 views' }],
+    ['a base the post does not state', { base: '240 posts' }],
+    ['a focal that is not total divided by base', { focal: '$50K', label: 'people watching $BTC' }],
+    ['a focal the post does not state', { focal: '255' }],
+    ['a label with words from elsewhere', { label: 'traders per whale' }],
+    ['a label with a number of its own', { label: 'views per post in 2025' }],
+    ['a label left hanging', { label: 'views per' }],
+    ['a label over the cap', { label: 'views per post '.repeat(4).trim() }],
+    ['no takeaway', { takeaway: [] }],
+    ['sentences that do not follow each other', { takeaway: [1, 3] }],
+    ['a sentence that does not exist', { takeaway: [99] }],
+    ['a takeaway over the cap', { takeaway: [1, 2, 3] }],
+    ['a takeaway across two paragraphs', { takeaway: [3, 4] }],
+    ['an unknown kind', { kind: 'pie' }],
+  ])('refuses %s', (_name, over) => {
+    expect(verifyPlan({ ...ratio, ...over }, RATIO_BODY, opts).ok).toBe(false);
+  });
+
+  it.each(['61,244', '241'])('draws two totals the post sets side by side, with %s as the big number', (focal) => {
+    const label = focal === '241' ? 'posts across the tag' : 'views across just 241 posts';
+    const r = verifyPlan({ ...ratio, focal, label }, RATIO_BODY, opts);
+    expect(r).toMatchObject({ ok: true, plan: { focal, graphic: { kind: 'ratio', one: '1 post' } } });
+    if (r.ok && r.plan.graphic.kind === 'ratio') expect(r.plan.graphic.many).toBeCloseTo(254.1, 1);
+  });
+
+  it('lets the label use the sentence just before the number, not one further back', () => {
+    const body = '#T\n\nWhales sold. I read the 11 most-read posts. "Strong" shows up in 9 of 11.\n\nDates are not.';
+    const plan = { kind: 'count', part: 9, whole: 11, takeaway: [4] };
+    expect(verifyPlan({ ...plan, label: 'most-read posts say "strong"' }, body, opts).ok).toBe(true);
+    expect(verifyPlan({ ...plan, label: '"strong" in the most-read posts' }, body, opts).ok).toBe(true);
+    expect(verifyPlan({ ...plan, label: 'whales sold' }, body, opts).ok).toBe(false);
+  });
+
+  it('accepts a small whole number the post states', () => {
+    const body = '#T\n\nThe Fear and Greed Index dropped to 5 points.\n\nDates are not.';
+    const plan = { kind: 'number', label: 'points on the Fear and Greed Index', takeaway: [2] };
+    expect(verifyPlan({ ...plan, focal: '5' }, body, opts)).toMatchObject({ ok: true, plan: { focal: '5' } });
+    expect(verifyPlan({ ...plan, focal: '6' }, body, opts).ok).toBe(false);
+  });
+
+  it('refuses a ratio card whose number is not the result of the division', () => {
+    const body = RATIO_BODY.replace('254 views per post', '300 views per post');
+    expect(verifyPlan({ ...ratio, focal: '300' }, body, opts)).toEqual({
+      ok: false,
+      reason: '300 is neither of the two totals, nor 61,244 views divided by 241 posts',
+    });
+  });
+
+  it('names the count the post does not make', () => {
+    const plan = { kind: 'count', part: 9, whole: 11, label: 'top posts', takeaway: [3] };
+    expect(verifyPlan(plan, COUNT_BODY, opts)).toEqual({ ok: false, reason: 'the post does not say 9 of 11' });
+  });
+
+  const post = (text: string) => `#T\n\n${text}\n\nDates are not.`;
+  const check = (plan: Record<string, unknown>, text: string, extra = {}) =>
+    verifyPlan({ takeaway: [postSentences(post(text)).length], ...plan }, post(text), { ...opts, ...extra });
+
+  it.each([
+    ['5', 'The team unlocked 5 million tokens.', 'tokens'],
+    ['10', 'The team unlocked 10 million tokens.', 'tokens'],
+    ['10', 'The supply cut is 10-12%.', 'supply cut'],
+    ['10', 'The supply cut is 10 to 12%.', 'supply cut'],
+    ['24', 'The trading is 24/7.', 'trading'],
+    ['5', 'The trading took 5-day pauses.', 'trading pauses'],
+  ])('refuses %s cut out of a bigger figure in "%s"', (focal, text, label) => {
+    expect(check({ kind: 'number', focal, label }, text).ok).toBe(false);
+  });
+
+  const VIEWS = { kind: 'ratio', total: '31,707 views', base: '53 posts' };
+
+  it('refuses a total under a label that calls it an average', () => {
+    const text = '31,707 views on 53 posts, 598 views per post.';
+    expect(check({ ...VIEWS, focal: '31,707', label: 'views per post' }, text).ok).toBe(false);
+    expect(check({ ...VIEWS, focal: '31,707', label: 'views on 53 posts' }, text).ok).toBe(true);
+  });
+
+  it('refuses an average given as the total', () => {
+    const text = 'That is 598 views per post. The tag has 31,707 views on 53 posts.';
+    expect(check({ ...VIEWS, focal: '598', label: 'views', total: '598 views' }, text).ok).toBe(false);
+  });
+
+  it('refuses a scale word as the noun of a total', () => {
+    const plan = { kind: 'ratio', focal: '20', label: 'posts', total: '500 million', base: '20 posts' };
+    expect(check(plan, '500 million views on 20 posts.').ok).toBe(false);
+  });
+
+  it.each([
+    ['12 addresses', '1 address'],
+    ['12 companies', '1 company'],
+    ['12 exchanges', '1 exchange'],
+    ['12 people', '1 person'],
+  ])('names one of %s as %s', (base, one) => {
+    const plan = { kind: 'ratio', focal: '900', label: 'transfers', total: '900 transfers', base };
+    expect(check(plan, `900 transfers came from ${base}.`)).toMatchObject({ ok: true, plan: { graphic: { one } } });
+  });
+
+  it.each(['million tokens moved', 'percent of holders moved'])('refuses a count out of 11 %s', (rest) => {
+    expect(check({ kind: 'count', part: 9, whole: 11, label: 'moved' }, `9 of 11 ${rest}.`).ok).toBe(false);
+  });
+
+  it.each([
+    ['45k', 'BTC price hit 45k.'],
+    ['$2 billion', 'BTC price wiped $2 billion.'],
+  ])('refuses %s again when an earlier card showed it as the post writes it', (focal, text) => {
+    const plan = { kind: 'number', focal, label: 'btc price' };
+    expect(check(plan, text).ok).toBe(true);
+    expect(check(plan, text, { excludeFocal: [focal] }).ok).toBe(false);
+  });
+
+  it('marks a quoted count or ratio as a claim, but not a count of the posts themselves', () => {
+    const count = { kind: 'count', part: 9, whole: 11 };
+    expect(check({ ...count, label: 'banks cut rates' }, 'Another claims 9 of 11 banks cut rates.')).toMatchObject({
+      plan: { claimed: true },
+    });
+    expect(check({ ...count, label: 'top posts claim a rally' }, '9 of 11 top posts claim a rally.')).toMatchObject({
+      plan: { claimed: false },
+    });
+    const ratio = { kind: 'ratio', focal: '900', label: 'transfers', total: '900 transfers', base: '12 wallets' };
+    expect(check(ratio, 'One post says 900 transfers came from 12 wallets.')).toMatchObject({ plan: { claimed: true } });
+    expect(check({ ...VIEWS, focal: '31,707', label: 'views' }, 'Another day, 31,707 views on 53 posts.')).toMatchObject({
+      plan: { claimed: false },
+    });
+  });
+
+  it('refuses a label that stops on a word leading into the number', () => {
+    const plan = { kind: 'number', focal: '$47,000', label: 'BTC bounced back toward' };
+    expect(check(plan, 'BTC bounced back toward $47,000.').ok).toBe(false);
+  });
+
+  it('refuses to set a gain against a loss', () => {
+    const plan = { kind: 'compare', focal: '+9%', label: 'gold', other: '-3%', other_label: 'btc' };
+    expect(check(plan, 'Gold moved +9% and BTC moved -3%.').ok).toBe(false);
+    expect(check({ ...plan, other: '+3%' }, 'Gold moved +9% and BTC moved +3%.').ok).toBe(true);
+  });
+
+  it('leaves out emoji, which the card fonts cannot draw', () => {
+    const body = '#T\n\nBTC price hit $45K.\n\nNobody is reading \u{1F440}. \u{1F680}\u{FE0F} Still true.';
+    const r = verifyPlan({ kind: 'number', focal: '$45K', label: 'btc price \u{1F680}', takeaway: [2] }, body, opts);
+    expect(r).toMatchObject({ ok: true, plan: { label: 'btc price' } });
+    expect(r.ok && r.plan.takeaway).toMatch(/^Nobody is reading\./);
+    expect(r.ok && r.plan.takeaway).not.toMatch(/\p{Extended_Pictographic}|\u{FE0F}/u);
+  });
+
+  it('refuses a number already shown for this draft', () => {
+    expect(verifyPlan(ratio, RATIO_BODY, { ...opts, excludeFocal: ['254'] }).ok).toBe(false);
+  });
+
+  it('reads a count written with a number word and writes it in digits', () => {
+    const r = verifyPlan(
+      { kind: 'count', part: 10, whole: 11, label: 'top posts say "berkshire"', takeaway: [3] },
+      COUNT_BODY,
+      opts,
+    );
+    expect(r).toMatchObject({ ok: true, plan: { focal: '10 of 11', graphic: { kind: 'count', part: 10, whole: 11 } } });
+  });
+
+  it('refuses a count the post does not make', () => {
+    const plan = { kind: 'count', part: 9, whole: 11, label: 'top posts say "berkshire"', takeaway: [3] };
+    expect(verifyPlan(plan, COUNT_BODY, opts).ok).toBe(false);
+  });
+
+  const compare = {
+    kind: 'compare',
+    focal: '$1.86 BILLION',
+    label: 'positions liquidated',
+    other: '$200 BILLION',
+    other_label: 'disappeared',
+    takeaway: [4, 5],
+  };
+
+  it('accepts a comparison, shortens the units and marks a reported figure as a claim', () => {
+    const r = verifyPlan(compare, COMPARE_BODY, opts);
+    expect(r).toMatchObject({
+      ok: true,
+      plan: {
+        focal: '$1.86B',
+        claimed: true,
+        takeaway: 'One is a scoreboard. The other is a mechanism.',
+        graphic: { kind: 'compare', other: '$200B', otherLabel: 'disappeared' },
+      },
+    });
+    if (r.ok && r.plan.graphic.kind === 'compare') expect(r.plan.graphic.share).toBeCloseTo(0.0093);
+  });
+
+  it.each([
+    ['numbers of different units', { other: '12%', other_label: 'volume rose' }],
+    ['numbers too close to draw apart', { focal: '12%', label: 'volume', other: '13%', other_label: 'volume' }],
+  ])('refuses a comparison of %s', (_name, over) => {
+    expect(verifyPlan({ ...compare, ...over }, COMPARE_BODY, opts).ok).toBe(false);
+  });
+
+  it('refuses a bare year as the big number', () => {
+    expect(verifyPlan({ kind: 'number', focal: '2021', label: 'joined', takeaway: [4] }, COMPARE_BODY, opts).ok).toBe(false);
+  });
+
+  it('refuses anything that is not a plan', () => {
+    for (const raw of [null, 'x', [], {}]) expect(verifyPlan(raw, RATIO_BODY, opts).ok).toBe(false);
+  });
+});
+
+describe('attentionPlan', () => {
+  it('draws the views per post a draft works out, with no model', () => {
+    expect(attentionPlan(RATIO_BODY, opts)).toMatchObject({ focal: '254', label: 'views per post', graphic: { kind: 'ratio' } });
+  });
+  it('gives nothing when the post has no such figure or it was shown', () => {
+    expect(attentionPlan(COUNT_BODY, opts)).toBeNull();
+    expect(attentionPlan(RATIO_BODY, { ...opts, excludeFocal: ['254'] })).toBeNull();
+  });
+});
+
+describe('createCardPlanner', () => {
+  const good = JSON.stringify({ kind: 'number', focal: '254', label: 'views per post', takeaway: [4, 5] });
+  const planner = (complete: ReturnType<typeof vi.fn>) =>
+    createCardPlanner({ complete } as unknown as LlmClient);
+
+  it('asks once when the first answer holds', async () => {
+    const complete = vi.fn(async () => ({ text: `Here:\n${good}` }));
+    const plan = await planner(complete)({ body: RATIO_BODY, currentYear: 2026, excludeFocal: [], draftId: 7 });
+    expect(plan?.focal).toBe('254');
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete.mock.calls[0]![0]).toMatchObject({ purpose: 'card-plan', tier: 'free', draftId: 7 });
+  });
+
+  it('asks again with the reason, then gives up', async () => {
+    const complete = vi.fn(async () => ({ text: good.replace('254', '999') }));
+    expect(await planner(complete)({ body: RATIO_BODY, currentYear: 2026, excludeFocal: [] })).toBeNull();
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect((complete.mock.calls[1]![0] as { user: string }).user).toContain('999');
+  });
+
+  it('keeps a sound drawing when only the takeaway is wrong twice, with the first sentence that fits', async () => {
+    const complete = vi.fn(async () => ({ text: good.replace('[4,5]', '[4,6]') }));
+    const plan = await planner(complete)({ body: RATIO_BODY, currentYear: 2026, excludeFocal: [] });
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(plan).toMatchObject({ focal: '254', takeaway: 'The attention is already here.' });
+  });
+
+  it('keeps the drawing without a takeaway when no sentence fits', async () => {
+    const complete = vi.fn(async () => ({ text: good.replace('[4,5]', '"none"') }));
+    const plan = await planner(complete)({ body: RATIO_BODY, currentYear: 2026, excludeFocal: [] });
+    expect(plan?.focal).toBe('254');
+    expect(plan?.takeaway).toBeUndefined();
+  });
+
+  it('never loses the post to a failed call', async () => {
+    const complete = vi.fn(async () => {
+      throw new LlmError('down', false);
+    });
+    expect(await planner(complete)({ body: RATIO_BODY, currentYear: 2026, excludeFocal: [] })).toBeNull();
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('attentionPlan totals', () => {
+  it('takes the total of the tag, not the average stated before it', () => {
+    const body = "#T\n\nThat's 598 views per post. The tag has 31,707 views on 53 posts.";
+    expect(attentionPlan(body, opts)).toMatchObject({ focal: '598', graphic: { total: '31,707 views', base: '53 posts' } });
+  });
+});

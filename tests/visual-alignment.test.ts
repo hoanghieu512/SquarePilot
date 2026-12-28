@@ -147,6 +147,20 @@ describe('alignVisualToDraft', () => {
       ]);
     });
 
+    it('never puts a bare year on the panel', () => {
+      const r = alignVisualToDraft(
+        { ...base, focal_number: '2021' },
+        'Another celebrates joining in 2021. The tag has 160.5 views per post.',
+        opts,
+      );
+      expect(r.ok && r.schema.focal_number).toBe('160.5');
+    });
+
+    it('uses a year only when the draft has no other figure, rather than losing the post', () => {
+      const r = alignVisualToDraft({ ...base, focal_number: '99%' }, 'Drafts are due by January 2027.', opts);
+      expect(r.ok && r.schema.focal_number).toBe('2027');
+    });
+
     it('drops a cited tile whose figure the caption already gives', () => {
       const body = 'There are 283,050 views across 2,344 posts.';
       const r = alignVisualToDraft(

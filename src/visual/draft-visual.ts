@@ -2,6 +2,7 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type { VisualSchema } from '../compose/data-gate.js';
 import { alignVisualToDraft } from '../compose/visual-alignment.js';
+import { attentionPlan, type CardPlan, type CardPlanner } from '../compose/card-plan.js';
 import { renderToFile, type RenderResult } from './render.js';
 
 /**
@@ -116,18 +117,44 @@ export interface DraftVisualInput {
   now: Date;
   excludeFocal?: string[];
   render?: RenderFn;
+  plan?: CardPlanner;
+}
+
+function applyPlan(base: Partial<VisualSchema>, plan: CardPlan): Partial<VisualSchema> {
+  return {
+    ...base,
+    focal_number: plan.focal,
+    focal_subline: plan.label,
+    graphic: plan.graphic,
+    ...(plan.takeaway ? { takeaway: plan.takeaway } : {}),
+    stat_tiles: (base.stat_tiles ?? []).filter((t) => t.label !== 'cited'),
+    footer_source: (base.footer_source ?? '').replace(/^DATA:/, plan.claimed ? 'CLAIM:' : 'DATA:'),
+  };
 }
 
 export async function renderDraftVisual(
   db: Database.Database,
   input: DraftVisualInput,
 ): Promise<DraftVisualResult> {
-  const aligned = alignVisualToDraft(input.baseSchema, input.body, {
-    currentYear: input.now.getUTCFullYear(),
-    excludeFocal: input.excludeFocal,
-  });
-  if (!aligned.ok) return { ok: false, reason: aligned.reason };
-  const schema = aligned.schema;
+  const { takeaway: _takeaway, graphic: _graphic, ...rest } = input.baseSchema;
+  const base = { ...rest, footer_source: (rest.footer_source ?? '').replace(/^CLAIM:/, 'DATA:') };
+  const currentYear = input.now.getUTCFullYear();
+  const excludeFocal = input.excludeFocal ?? [];
+  const plan =
+    (await input.plan?.({ body: input.body, currentYear, excludeFocal, draftId: input.draftId })) ??
+    attentionPlan(input.body, { currentYear, excludeFocal });
+
+  let schema: Partial<VisualSchema>;
+  let changed: string[];
+  if (plan) {
+    schema = applyPlan(base, plan);
+    changed = [`focal_number ${base.focal_number ?? '(none)'} -> ${plan.focal} (${plan.graphic.kind})`];
+  } else {
+    const aligned = alignVisualToDraft(base, input.body, { currentYear, excludeFocal });
+    if (!aligned.ok) return { ok: false, reason: aligned.reason };
+    schema = { ...aligned.schema, graphic: { kind: 'number' } };
+    changed = aligned.changed;
+  }
 
   // One file per card, so a new visual never overwrites the one already on
   // the owner's phone and a rewrite never overwrites the draft it replaces.
@@ -174,7 +201,7 @@ export async function renderDraftVisual(
       imageUrl: null,
       offeredAt: null,
     },
-    changed: aligned.changed,
+    changed,
     rendered,
   };
 }
@@ -186,7 +213,7 @@ export async function renderDraftVisual(
 export async function renderNewVisual(
   db: Database.Database,
   draftId: number,
-  opts: { visualDir: string; now: Date; render?: RenderFn },
+  opts: { visualDir: string; now: Date; render?: RenderFn; plan?: CardPlanner },
 ): Promise<DraftVisualResult> {
   const draft = db
     .prepare(
@@ -210,5 +237,6 @@ export async function renderNewVisual(
     now: opts.now,
     excludeFocal: shownFocals(db, draftId),
     render: opts.render,
+    plan: opts.plan,
   });
 }

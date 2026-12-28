@@ -7,6 +7,12 @@ export interface StatTile {
   value: string;
 }
 
+export type CardGraphic =
+  | { kind: 'ratio'; many: number; total: string; base: string; one: string; unit: string }
+  | { kind: 'count'; part: number; whole: number }
+  | { kind: 'compare'; other: string; otherLabel: string; share: number }
+  | { kind: 'number' };
+
 /** Mirrors §7 of visual-guidelines-retro-vintage.md. Field names match the file. */
 export interface VisualSchema {
   visual_type: string;
@@ -17,6 +23,8 @@ export interface VisualSchema {
   focal_number: string;
   /** What the focal number is, in the post's own words (see `alignVisualToDraft`). */
   focal_subline?: string;
+  graphic?: CardGraphic;
+  takeaway?: string;
   stat_tiles: StatTile[];
   risk_bar?: string;
   footer_source: string;
@@ -50,6 +58,7 @@ export const CAPS = {
   focal_subline: 40,
   stat_value: 8,
   bar: 45,
+  takeaway: 90,
 } as const;
 
 const NUMBER_RE = /(?<![\w.])(\$?\d[\d,.]*\s?(?:%|[KMBT]\b|billion|million|trillion)?)/gi;
@@ -127,12 +136,13 @@ export function hashtagToHeadline(hashtag: string): string {
   return parts
     .join(' ')
     .replace(/\s+/g, ' ')
+    .replace(/ (?=[?!,]+(?: |$))/g, '')
     .toUpperCase()
     .trim();
 }
 
 /** Mixed-case or lower-case brands and plurals that no case rule can split correctly. Sorted. */
-export const KNOWN_BRANDS = ['BlackRock', 'DeFi', 'ETFs', 'OpenAI', 'TradFi', 'dYdX'] as const;
+export const KNOWN_BRANDS = ['BlackRock', 'DeFi', 'ETFs', 'OpenAI', 'TradFi', 'YoY', 'dYdX'] as const;
 
 /** Acronyms used to split glued upper-case runs such as USPPI or NEARETF. Sorted. */
 export const KNOWN_ACRONYMS = [

@@ -4,6 +4,7 @@ import { closeDb, initDb } from '../database/index.js';
 import { LlmClient } from '../llm/client.js';
 import { draftAndDraw, runUpToDraft, type DraftContext } from '../pipeline.js';
 import { withdrawDraft } from '../compose/compose-draft.js';
+import { createCardPlanner } from '../compose/card-plan.js';
 import { createSquareClient, resolveSquareKey, type SquareClient } from '../client/square-client.js';
 import { createZaloApi, DEFAULT_API_BASE, type ZaloApi } from '../deliver/zalo-api.js';
 import { noPostReport } from '../deliver/run-report.js';
@@ -129,6 +130,7 @@ async function main(): Promise<void> {
       visualDir,
       now,
       contexts,
+      planCard: createCardPlanner(llm),
       draw: (context) => draftAndDraw(db, config, context, { llm, visualDir, now }),
     });
 

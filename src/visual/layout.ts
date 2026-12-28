@@ -1,5 +1,5 @@
 import { CANVAS, FOOTER_PADDING, MOOD_STYLES, PADDING, PALETTE, type Mood } from './palette.js';
-import { CAPS, type StatTile, type VisualSchema } from '../compose/data-gate.js';
+import { CAPS, type VisualSchema } from '../compose/data-gate.js';
 
 /** The eight types defined in §8 of the visual guidelines. */
 export const VISUAL_TYPES = [
@@ -38,6 +38,7 @@ export function assertCaps(schema: VisualSchema): void {
     ['focal_number', schema.focal_number, CAPS.focal_number],
     ['focal_subline', schema.focal_subline ?? '', CAPS.focal_subline],
     ['risk_bar', schema.risk_bar ?? '', CAPS.bar],
+    ['takeaway', schema.takeaway ?? '', CAPS.takeaway],
   ] as const) {
     if (value.length > cap) {
       problems.push(`${field} is ${value.length} chars, cap is ${cap}: "${value}"`);
@@ -74,105 +75,171 @@ export interface CardAssets {
 /** How strongly the texture shows over the flat paper colour. */
 export const TEXTURE_OPACITY = 0.55;
 
-/** Icon edge in pixels. */
-export const ICON_SIZE = 220;
-/**
- * Longest focal number that shares its row with the icon. At 140 px, seven
- * Zodiak Black characters ("283,050", "$70,000") fill what the icon leaves.
- */
-export const ICON_MAX_FOCAL = 7;
+export const ICON_SIZE = 260;
+
+const PANEL = { border: 5, padX: 48, padY: 40, gap: 24 } as const;
+const PANEL_WIDTH = CANVAS.width - 2 * (PADDING + PANEL.border + PANEL.padX);
+const CARD_GAP = 30;
+const HEADLINE = { size: 60, lineHeight: 1.05, charsPerLine: 21 } as const;
+const BAR = { size: 44, lineHeight: 1.15, padY: 30, charsPerLine: 38 } as const;
+const LABEL = { size: 34, lineHeight: 1.3, charsPerLine: 36, gap: 20 } as const;
+const DETAIL_SIZE = 26;
+const FOOTER_HEIGHT = 28;
+const FOCAL_MAX_SIZE = { drawn: 250, alone: 340 } as const;
+const COMPARE_TEXT = { caption: 270, focal: 160, gap: 24 } as const;
+const DRAWING_HEIGHT = { min: 150, max: 330 } as const;
+const DOT_BUDGET = 256;
+const DOT_STEPS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000];
+const FAINT_INK = 0.8;
 
 const el = (type: string, props: Record<string, unknown>): Node => ({ type, props });
 
-function statTile(tile: StatTile, mood: Mood): Node {
+const GLYPH_EM: Record<string, number> = { '.': 0.3, ',': 0.3, ' ': 0.3, '1': 0.55, '%': 0.98, M: 1, K: 0.85 };
+
+function focalSize(text: string, max: number): number {
+  const em = [...text].reduce((sum, ch) => sum + (GLYPH_EM[ch] ?? 0.68), 0);
+  return Math.min(max, Math.floor(PANEL_WIDTH / em));
+}
+
+function lines(text: string, charsPerLine: number): number {
+  return text === '' ? 0 : Math.ceil(text.length / charsPerLine);
+}
+
+function drawingHeight(texts: { headline: string; bar: string; label: string }, focal: number): number {
+  const bar = lines(texts.bar, BAR.charsPerLine);
+  const blocks = [
+    lines(texts.headline, HEADLINE.charsPerLine) * HEADLINE.size * HEADLINE.lineHeight + CARD_GAP,
+    bar > 0 ? bar * BAR.size * BAR.lineHeight + 2 * BAR.padY + CARD_GAP : 0,
+    FOOTER_HEIGHT + CARD_GAP,
+    2 * (PADDING + PANEL.border + PANEL.padY + PANEL.gap),
+    focal + LABEL.gap + lines(texts.label, LABEL.charsPerLine) * LABEL.size * LABEL.lineHeight,
+    DETAIL_SIZE * LABEL.lineHeight,
+  ];
+  const left = CANVAS.height - blocks.reduce((sum, h) => sum + h, 0);
+  return Math.max(DRAWING_HEIGHT.min, Math.min(DRAWING_HEIGHT.max, Math.floor(left)));
+}
+
+function shape(width: number, color: string, round = false): Node {
   return el('div', {
     style: {
       display: 'flex',
-      flexDirection: 'column',
-      flex: 1,
-      padding: '18px 20px',
-      backgroundColor: PALETTE.paperShadow,
-      border: `3px solid ${PALETTE.ink}`,
-      gap: 6,
+      flexShrink: 0,
+      width,
+      height: width,
+      borderRadius: round ? width : 0,
+      backgroundColor: color,
+      opacity: color === PALETTE.ink ? FAINT_INK : 1,
     },
-    children: [
-      el('div', {
-        style: {
-          fontFamily: 'Label',
-          fontSize: 20,
-          fontWeight: 700,
-          color: PALETTE.grayBrown,
-          textTransform: 'uppercase',
-          letterSpacing: 1,
-        },
-        children: tile.label,
-      }),
-      el('div', {
-        style: {
-          fontFamily: 'Display',
-          fontSize: 44,
-          fontWeight: 900,
-          color: mood === 'risk' ? PALETTE.ink : PALETTE.ink,
-        },
-        children: tile.value,
-      }),
-    ],
   });
 }
 
-/**
- * Build the card described by §6.
- *
- * One layout, not eight. The visual types differ in what they put in each slot
- * and which mood they default to, not in where the slots sit - that sameness is
- * what makes a run of posts read as one account.
- *
- * The children are grouped in two, with a single `space-between` gap. Spreading
- * four blocks across the height instead left a canyon of empty paper between
- * each one, which is not how the hand-made cards in `outputs/visuals/square`
- * are built - those are dense.
- */
+function detail(text: string): Node {
+  return el('div', {
+    style: { display: 'flex', fontFamily: 'Label', fontSize: DETAIL_SIZE, fontWeight: 700, color: PALETTE.ink },
+    children: text,
+  });
+}
+
+function row(children: Node[], style: Record<string, unknown> = {}): Node {
+  return el('div', { style: { display: 'flex', alignItems: 'center', gap: 14, ...style }, children });
+}
+
+function largestCell(count: number, height: number, max: number): number {
+  let cell = max;
+  while (cell > 8 && Math.floor(PANEL_WIDTH / cell) * Math.floor(height / cell) < count) cell--;
+  return cell;
+}
+
+function shapeGrid(colors: string[], height: number, maxCell: number, fill: number, round: boolean): Node {
+  const cell = largestCell(colors.length, height, maxCell);
+  const size = Math.round(cell * fill);
+  return el('div', {
+    style: { display: 'flex', flexWrap: 'wrap', gap: cell - size, width: PANEL_WIDTH },
+    children: colors.map((color) => shape(size, color, round)),
+  });
+}
+
+function drawing(schema: VisualSchema, hot: string, height: number, icon: string | undefined): Node[] {
+  const graphic = schema.graphic ?? { kind: 'number' };
+  switch (graphic.kind) {
+    case 'ratio': {
+      const step = DOT_STEPS.find((s) => graphic.many / s <= DOT_BUDGET) ?? DOT_STEPS[DOT_STEPS.length - 1]!;
+      const dots = Math.min(DOT_BUDGET, Math.round(graphic.many / step));
+      const legend = step > 1 ? [detail(`1 dot = ${step} ${graphic.unit}`)] : [];
+      return [
+        shapeGrid([...Array<string>(dots).fill(PALETTE.ink), hot], height, 64, 0.73, true),
+        row(
+          [detail(`${graphic.total} / ${graphic.base}`), ...legend, row([shape(19, hot, true), detail(graphic.one)])],
+          { justifyContent: 'space-between' },
+        ),
+      ];
+    }
+    case 'count': {
+      const { part, whole } = graphic;
+      const colors = [...Array<string>(part).fill(hot), ...Array<string>(whole - part).fill(PALETTE.ink)];
+      return [shapeGrid(colors, height, 140, 0.85, false)];
+    }
+    case 'compare': {
+      const smallerShare = Math.min(graphic.share, 1 / graphic.share);
+      const room = PANEL_WIDTH - COMPARE_TEXT.caption - COMPARE_TEXT.focal - 3 * COMPARE_TEXT.gap;
+      const larger = Math.min(height, room / (1 + Math.sqrt(smallerShare)));
+      const focalSide = larger * Math.sqrt(Math.min(1, graphic.share));
+      const otherSide = larger * Math.sqrt(Math.min(1, 1 / graphic.share));
+      const caption = (value: string, text: string): Node =>
+        el('div', {
+          style: { display: 'flex', flexDirection: 'column', width: COMPARE_TEXT.caption, gap: 4 },
+          children: [
+            el('div', {
+              style: { display: 'flex', fontFamily: 'Display', fontWeight: 900, fontSize: 44, color: PALETTE.ink },
+              children: value,
+            }),
+            detail(text),
+          ],
+        });
+      const amounts = [
+        { side: otherSide, node: row([shape(otherSide, PALETTE.ink), caption(graphic.other, graphic.otherLabel)]) },
+        { side: focalSide, node: row([shape(focalSide, hot), detail(schema.focal_number)]) },
+      ];
+      return [
+        row(amounts.map((a) => a.node), { alignItems: 'flex-end', justifyContent: 'space-between', gap: COMPARE_TEXT.gap }),
+      ];
+    }
+    case 'number': {
+      const attention = schema.stat_tiles.map((t) => `${t.value} ${t.label}`).join(' / ');
+      const image = el('img', {
+        src: icon,
+        width: Math.min(ICON_SIZE, height),
+        height: Math.min(ICON_SIZE, height),
+        style: { objectFit: 'contain' },
+      });
+      return [row([detail(attention), ...(icon ? [image] : [])], { justifyContent: 'space-between', alignItems: 'flex-end' })];
+    }
+  }
+}
+
 export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
   assertCaps(schema);
   const mood = MOOD_STYLES[schema.mood_variant as Mood] ?? MOOD_STYLES.neutral;
-
-  const headlines = [schema.headline_1, schema.headline_2].filter(
-    (h): h is string => typeof h === 'string' && h.length > 0,
+  const headlineText = [schema.headline_1, schema.headline_2].filter(Boolean).join(' ');
+  const barText = schema.takeaway ?? schema.risk_bar ?? '';
+  const label = schema.focal_subline ?? '';
+  const size = focalSize(
+    schema.focal_number,
+    (schema.graphic?.kind ?? 'number') === 'number' && !assets.icon ? FOCAL_MAX_SIZE.alone : FOCAL_MAX_SIZE.drawn,
   );
 
-  const capsule = el('div', {
-    style: {
-      display: 'flex',
-      alignSelf: 'flex-start',
-      padding: '10px 24px',
-      backgroundColor: PALETTE.ink,
-      color: PALETTE.paper,
-      fontFamily: 'Label',
-      fontSize: 22,
-      fontWeight: 700,
-      letterSpacing: 3,
-      textTransform: 'uppercase',
-    },
-    children: schema.top_label,
-  });
-
-  // One block, wrapped balanced across the width. The two schema fields cap
-  // the text at 28 characters each, but a 76 px Zodiak Black line holds about
-  // 20, so drawing each field as its own line wrapped them again and left
-  // "BITCOIN" alone above "EXTENDS LOSING" (2026-11-17). As one block the same
-  // words read "BITCOIN EXTENDS / LOSING STREAK TO / SIX WEEKS".
   const headline = el('div', {
     style: {
       display: 'flex',
       fontFamily: 'Display',
-      fontSize: 76,
+      fontSize: HEADLINE.size,
       fontWeight: 900,
       color: PALETTE.ink,
-      lineHeight: 1.05,
+      lineHeight: HEADLINE.lineHeight,
       textTransform: 'uppercase',
       textWrap: 'balance',
     },
-    children: headlines.join(' '),
+    children: headlineText,
   });
 
   const stamp = el('div', {
@@ -193,83 +260,64 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
 
   const focal = el('div', {
     style: {
+      display: 'flex',
       fontFamily: 'Display',
-      fontSize: 140,
+      fontSize: size,
       fontWeight: 900,
       color: mood.focal,
-      lineHeight: 1.05,
+      lineHeight: 1,
+      letterSpacing: -4,
     },
     children: schema.focal_number,
   });
 
-  // The lens icon sits left of the number, only when the number is short
-  // enough to share the row; a longer number keeps the panel to itself.
-  const showIcon = Boolean(assets.icon) && schema.focal_number.length <= ICON_MAX_FOCAL;
-
-  // What the number is, in the post's words. Up to two lines, right-aligned
-  // under the number it explains.
   const subline = el('div', {
     style: {
       display: 'flex',
-      justifyContent: 'flex-end',
-      textAlign: 'right',
-      maxWidth: showIcon ? 560 : 760,
       fontFamily: 'Label',
-      fontSize: 28,
+      fontSize: LABEL.size,
       fontWeight: 700,
       color: PALETTE.ink,
-      letterSpacing: 1,
-      lineHeight: 1.3,
+      lineHeight: LABEL.lineHeight,
       textTransform: 'uppercase',
-      textWrap: 'balance',
     },
-    children: schema.focal_subline ?? '',
+    children: label,
   });
 
-  const numberBlock = el('div', {
-    style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 14 },
-    children: [...(mood.stamp ? [stamp] : []), focal, ...(schema.focal_subline ? [subline] : [])],
-  });
-
-  const icon = el('img', {
-    src: assets.icon,
-    width: ICON_SIZE,
-    height: ICON_SIZE,
-    style: { width: ICON_SIZE, height: ICON_SIZE, objectFit: 'contain' },
-  });
-
+  const height = drawingHeight({ headline: headlineText, bar: barText, label }, size);
   const panel = el('div', {
     style: {
       display: 'flex',
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: showIcon ? 'space-between' : 'flex-end',
+      flexDirection: 'column',
+      justifyContent: 'space-between',
       flexGrow: 1,
-      padding: '48px 56px',
-      border: `5px solid ${PALETTE.ink}`,
+      gap: PANEL.gap,
+      padding: `${PANEL.padY}px ${PANEL.padX}px`,
+      border: `${PANEL.border}px solid ${PALETTE.ink}`,
       backgroundColor: PALETTE.paperShadow,
-      gap: 32,
     },
-    children: showIcon ? [icon, numberBlock] : [numberBlock],
-  });
-
-  const tiles = el('div', {
-    style: { display: 'flex', flexDirection: 'row', gap: 16 },
-    children: schema.stat_tiles.map((t) => statTile(t, schema.mood_variant as Mood)),
+    children: [
+      el('div', {
+        style: { display: 'flex', flexDirection: 'column', gap: LABEL.gap },
+        children: [...(mood.stamp ? [stamp] : []), focal, ...(label ? [subline] : [])],
+      }),
+      ...drawing(schema, mood.focal, height, assets.icon),
+    ],
   });
 
   const bar = el('div', {
     style: {
       display: 'flex',
-      padding: '20px 24px',
-      backgroundColor: mood.barBg,
-      color: mood.barText,
-      fontFamily: 'Label',
-      fontSize: 26,
+      padding: `${BAR.padY}px 36px`,
+      backgroundColor: PALETTE.ink,
+      color: PALETTE.paper,
+      fontFamily: 'Display',
+      fontSize: BAR.size,
       fontWeight: 700,
-      letterSpacing: 1,
+      lineHeight: BAR.lineHeight,
+      textWrap: 'balance',
     },
-    children: schema.risk_bar ?? '',
+    children: barText,
   });
 
   // §6: DATA left, brand right, and the two must never overlap.
@@ -319,19 +367,14 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
       flexDirection: 'column',
       backgroundColor: PALETTE.paper,
       padding: PADDING,
-      gap: 32,
+      gap: CARD_GAP,
       position: 'relative',
     },
     children: [
       ...(assets.texture ? [texture] : []),
-      capsule,
       headline,
-      // The panel absorbs whatever height is left. A fixed-height panel left a
-      // band of bare paper in the middle of the card; letting the framed block
-      // grow reads as deliberate space rather than as a gap.
       panel,
-      tiles,
-      ...(schema.risk_bar ? [bar] : []),
+      ...(barText ? [bar] : []),
       footer,
     ],
   });

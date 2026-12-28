@@ -18,3 +18,5 @@ export const DRAFT_BUDGET: Budget = { maxTokens: 6144, reasoning: { maxTokens: 2
 
 /** Judges walk the rules one by one, so they get more room to think. */
 export const JUDGE_BUDGET: Budget = { maxTokens: 8192, reasoning: { maxTokens: 4096 } };
+
+export const PLAN_BUDGET: Budget = { maxTokens: 4096, reasoning: { maxTokens: 2048 } };

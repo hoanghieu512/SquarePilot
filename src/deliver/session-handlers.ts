@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { SquareClient } from '../client/square-client.js';
 import type { DraftContext, DrawnDraft } from '../pipeline.js';
+import type { CardPlanner } from '../compose/card-plan.js';
 import { renderNewVisual, type RenderFn } from '../visual/draft-visual.js';
 import type { SessionHandlers } from './approval-session.js';
 import { publishDraft } from './publisher.js';
@@ -24,6 +25,7 @@ export interface HandlerDeps {
   draw(context: DraftContext): Promise<DrawnDraft>;
   maxRewrites?: number;
   render?: RenderFn;
+  planCard?: CardPlanner;
   /** Where published posts are copied (see `writePublishedPost`). Omit to skip. */
   vaultDir?: string;
   modelFor?(tier: string): string;
@@ -83,6 +85,7 @@ export function createSessionHandlers(deps: HandlerDeps): SessionHandlers {
         visualDir: deps.visualDir,
         now: deps.now(),
         render: deps.render,
+        plan: deps.planCard,
       });
       if (!drawn.ok) throw new Error(drawn.reason);
     },

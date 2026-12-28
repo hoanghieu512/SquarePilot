@@ -1,4 +1,5 @@
 import { CAPS, type VisualSchema } from './data-gate.js';
+import { compactFigure } from '../utils/numbers.js';
 import { extractFigures, figureAppearsIn, isSupported, type Figure } from './fact-figures.js';
 
 /**
@@ -40,6 +41,8 @@ const NOT_A_SUBJECT = new Set(
 );
 /** What a stat tile can show: a number, optionally with $, %, K/M/B/T, x or bps. */
 const TILE_VALUE = /^[+-]?\$?[\d.,]+\s?(?:%|[KMBT]|x|bps)?$/i;
+
+const BARE_YEAR = /^(?:19|20)\d{2}$/;
 
 /** Words after a figure that set it against another: the caption takes them. */
 const COMPARISON = new Set(['against', 'versus', 'vs', 'than', 'from', 'compared']);
@@ -147,12 +150,15 @@ export function alignVisualToDraft(
 ): AlignResult {
   const changed: string[] = [];
   const out: Partial<VisualSchema> = { ...schema };
-  const draft = extractFigures(body, { currentYear: opts.currentYear });
+  const stated = extractFigures(body, { currentYear: opts.currentYear });
+  const quantities = stated.filter((f) => !BARE_YEAR.test(f.raw));
+  const draft = quantities.length > 0 ? quantities : stated;
   const excluded = new Set(opts.excludeFocal ?? []);
+  const wasShown = (f: Figure): boolean => excluded.has(f.raw) || excluded.has(compactFigure(f.raw));
 
   let focalFigure: Figure;
   const focalMatch = out.focal_number ? draftFigureFor(out.focal_number, draft) : undefined;
-  if (focalMatch && focalMatch.raw.length <= CAPS.focal_number && !excluded.has(focalMatch.raw)) {
+  if (focalMatch && focalMatch.raw.length <= CAPS.focal_number && !wasShown(focalMatch)) {
     focalFigure = focalMatch;
     if (focalMatch.raw !== out.focal_number) {
       changed.push(`focal_number ${out.focal_number} -> ${focalMatch.raw}`);
@@ -160,7 +166,7 @@ export function alignVisualToDraft(
     }
   } else {
     const pick = draft
-      .filter((f) => f.raw.length <= CAPS.focal_number && !excluded.has(f.raw))
+      .filter((f) => f.raw.length <= CAPS.focal_number && !wasShown(f))
       .sort((a, b) => FOCAL_PREFERENCE.indexOf(a.unit) - FOCAL_PREFERENCE.indexOf(b.unit) || a.index - b.index)[0];
     if (!pick) {
       return {

@@ -185,13 +185,14 @@ describe('the focal panel', () => {
   }
   const ICON = 'data:image/png;base64,AAAA';
 
-  it('draws the lens icon beside a short number', () => {
+  it('draws the lens icon when the number stands alone', () => {
     const imgs = nodes(buildCard(schema(), { icon: ICON })).filter((n) => n.type === 'img');
     expect(imgs.map((n) => n.props.src)).toEqual([ICON]);
   });
 
-  it('leaves the icon out when the number needs the whole row, or when there is none', () => {
-    expect(nodes(buildCard(schema({ focal_number: '1,234,567' }), { icon: ICON })).some((n) => n.type === 'img')).toBe(false);
+  it('leaves the icon out when a drawing takes its place, or when there is none', () => {
+    const counted = schema({ focal_number: '9 of 11', graphic: { kind: 'count', part: 9, whole: 11 } });
+    expect(nodes(buildCard(counted, { icon: ICON })).some((n) => n.type === 'img')).toBe(false);
     expect(nodes(buildCard(schema())).some((n) => n.type === 'img')).toBe(false);
   });
 
@@ -233,6 +234,75 @@ describe('the focal panel', () => {
     const withIcon = await renderVisual(schema({ focal_subline: 'views across 2,344 posts', icon: file }));
     expect(withIcon.bytes).toBeLessThan(MAX_BYTES);
   });
+});
+
+describe('the drawing', () => {
+  type N = { props: { children?: unknown; style?: Record<string, unknown> } };
+  function filled(root: unknown, color: string): N[] {
+    const out: N[] = [];
+    const walk = (n: unknown): void => {
+      if (Array.isArray(n)) return n.forEach(walk);
+      if (!n || typeof n !== 'object') return;
+      const node = n as N;
+      if (node.props?.style?.backgroundColor === color && node.props.style.width) out.push(node);
+      walk(node.props?.children);
+    };
+    walk(root);
+    return out;
+  }
+  const ratio = (many: number, unit = 'views') =>
+    schema({
+      risk_bar: undefined,
+      graphic: { kind: 'ratio', many, total: '61,244 views', base: '241 posts', one: '1 post', unit },
+    });
+
+  it('draws one dot per unit of a ratio, and one for the base', () => {
+    const card = buildCard(ratio(254));
+    expect(filled(card, PALETTE.ink)).toHaveLength(254);
+    expect(JSON.stringify(card)).toContain('61,244 views / 241 posts');
+    expect(JSON.stringify(card)).toContain('1 post');
+    expect(JSON.stringify(card)).not.toContain('1 dot =');
+  });
+
+  it('lets a dot stand for more when the ratio is large, and says so', () => {
+    const card = buildCard(ratio(1200));
+    expect(filled(card, PALETTE.ink)).toHaveLength(240);
+    expect(JSON.stringify(card)).toContain('1 dot = 5 views');
+  });
+
+  it('fills as many squares as the count says', () => {
+    const card = buildCard(schema({ risk_bar: undefined, graphic: { kind: 'count', part: 9, whole: 11 } }));
+    expect(filled(card, PALETTE.burntOrange)).toHaveLength(9);
+    expect(filled(card, PALETTE.ink)).toHaveLength(2);
+  });
+
+  it.each([0.0093, 0.5, 3, 200])('draws two amounts to one scale by area (share %s)', (share) => {
+    const card = buildCard(
+      schema({ risk_bar: undefined, graphic: { kind: 'compare', other: '$200B', otherLabel: 'disappeared', share } }),
+    );
+    const side = (color: string) => Number(filled(card, color)[0]!.props.style!.width);
+    expect((side(PALETTE.burntOrange) / side(PALETTE.ink)) ** 2).toBeCloseTo(share, share > 1 ? 0 : 2);
+  });
+
+  it('shows the takeaway in the bar', () => {
+    expect(JSON.stringify(buildCard(schema({ risk_bar: undefined, takeaway: 'Dates are not.' })))).toContain('Dates are not.');
+    expect(() => assertCaps(schema({ takeaway: 'x'.repeat(CAPS.takeaway + 1) }))).toThrow(/takeaway/);
+  });
+
+  it('keeps the attention figures in sight when the number stands alone', () => {
+    expect(JSON.stringify(buildCard(schema()))).toContain('137.3K views');
+  });
+
+  it('renders every kind of drawing within the upload limit', async () => {
+    for (const s of [
+      ratio(254),
+      schema({ graphic: { kind: 'count', part: 9, whole: 11 } }),
+      schema({ graphic: { kind: 'compare', other: '$200B', otherLabel: 'disappeared', share: 0.0093 } }),
+      schema({ graphic: { kind: 'number' } }),
+    ]) {
+      expect((await renderVisual(s)).bytes).toBeLessThan(MAX_BYTES);
+    }
+  }, 60_000);
 });
 
 describe('renderVisual', () => {

@@ -20,6 +20,7 @@ import {
   withdrawDraft,
   type ComposeOutcome,
 } from './compose/compose-draft.js';
+import { createCardPlanner } from './compose/card-plan.js';
 import { readRecentPosts } from './compose/recent-posts.js';
 import { personaCapInUse } from './compose/persona-guard.js';
 import { pipelineFactsFor, resolveAnchor } from './compose/anchor.js';
@@ -137,6 +138,7 @@ export async function draftAndDraw(
     baseSchema: context.baseSchema,
     visualDir: options.visualDir,
     now: now(),
+    plan: createCardPlanner(options.llm),
   });
   if (!drawn.ok) {
     logger.warn(`Visual skipped: ${drawn.reason}`);

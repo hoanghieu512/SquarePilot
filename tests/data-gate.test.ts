@@ -302,3 +302,9 @@ describe('numbers mangled by punctuation', () => {
     expect(numbers).toContain('86%');
   });
 });
+
+describe('hashtagToHeadline closing punctuation', () => {
+  it('keeps the question mark on the word before it', () => {
+    expect(hashtagToHeadline('#CanCloudGrowAbout70%YoY?')).toBe('CAN CLOUD GROW ABOUT 70% YOY?');
+  });
+});
