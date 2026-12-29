@@ -1,5 +1,5 @@
 import { CANVAS, FOOTER_PADDING, MOOD_STYLES, PADDING, PALETTE, type Mood } from './palette.js';
-import { CAPS, type CardGraphic, type VisualSchema } from '../compose/data-gate.js';
+import { CAPS, hashtagWords, type CardGraphic, type VisualSchema } from '../compose/data-gate.js';
 
 /** The eight types defined in §8 of the visual guidelines. */
 export const VISUAL_TYPES = [
@@ -81,6 +81,8 @@ const PANEL = { border: 5, padX: 48, padY: 40, gap: 24 } as const;
 const PANEL_WIDTH = CANVAS.width - 2 * (PADDING + PANEL.border + PANEL.padX);
 const CARD_GAP = 30;
 const HEADLINE = { size: 60, lineHeight: 1.05, charsPerLine: 21 } as const;
+const TITLE_EM = (CANVAS.width - 2 * PADDING) / HEADLINE.size;
+const EVEN_ROWS_SHARE = 0.7;
 const BAR = { size: 44, lineHeight: 1.15, padY: 30, charsPerLine: 38 } as const;
 const LABEL = { size: 34, lineHeight: 1.3, charsPerLine: 36, gap: 20 } as const;
 const DETAIL_SIZE = 26;
@@ -122,9 +124,46 @@ function quoteSize(text: string, height: number): number {
   return QUOTE.min;
 }
 
-function quoteHeight(headline: string): number {
+function titleEm(text: string): number {
+  return [...text].reduce((sum, ch) => {
+    if (/[MW]/.test(ch)) return sum + 1.08;
+    if (/[mw%]/.test(ch)) return sum + 0.98;
+    if (/[ijl.,'’!]/.test(ch)) return sum + 0.42;
+    return sum + (/[\p{Ll}\d]/u.test(ch) ? 0.66 : 0.8);
+  }, 0);
+}
+
+function piecesThatFit(word: string): string[] {
+  const pieces = [''];
+  for (const ch of word) {
+    const last = pieces.length - 1;
+    if (titleEm(pieces[last]! + ch) > TITLE_EM) pieces.push(ch);
+    else pieces[last] += ch;
+  }
+  return pieces;
+}
+
+function linesWithin(words: string[], limit: number): string[] {
+  return words.reduce<string[]>((done, word) => {
+    const joined = `${done.at(-1) ?? ''}${word}`;
+    return done.length > 0 && titleEm(joined) <= limit ? [...done.slice(0, -1), joined] : [...done, word];
+  }, []);
+}
+
+function hashtagLines(hashtag: string): string[] {
+  const words = hashtagWords(hashtag).flatMap(piecesThatFit);
+  let best = linesWithin(words, TITLE_EM);
+  for (let limit = TITLE_EM; limit > 1; limit -= 0.25) {
+    const tighter = linesWithin(words, limit);
+    if (tighter.length > best.length) break;
+    best = tighter;
+  }
+  return best;
+}
+
+function quoteHeight(headlineLines: number): number {
   const around = [
-    lines(headline, HEADLINE.charsPerLine) * HEADLINE.size * HEADLINE.lineHeight + CARD_GAP,
+    headlineLines * HEADLINE.size * HEADLINE.lineHeight + CARD_GAP,
     FOOTER_HEIGHT + CARD_GAP,
     2 * (PADDING + PANEL.border + PANEL.padY + PANEL.gap),
     QUOTE.drawing + DETAIL_SIZE * LABEL.lineHeight,
@@ -136,10 +175,10 @@ function lines(text: string, charsPerLine: number): number {
   return text === '' ? 0 : Math.ceil(text.length / charsPerLine);
 }
 
-function drawingHeight(texts: { headline: string; bar: string; label: string }, focal: number): number {
+function drawingHeight(texts: { headlineLines: number; bar: string; label: string }, focal: number): number {
   const bar = lines(texts.bar, BAR.charsPerLine);
   const blocks = [
-    lines(texts.headline, HEADLINE.charsPerLine) * HEADLINE.size * HEADLINE.lineHeight + CARD_GAP,
+    texts.headlineLines * HEADLINE.size * HEADLINE.lineHeight + CARD_GAP,
     bar > 0 ? bar * BAR.size * BAR.lineHeight + 2 * BAR.padY + CARD_GAP : 0,
     FOOTER_HEIGHT + CARD_GAP,
     2 * (PADDING + PANEL.border + PANEL.padY + PANEL.gap),
@@ -181,11 +220,22 @@ function largestCell(count: number, height: number, max: number): number {
   return cell;
 }
 
-function shapeGrid(colors: string[], height: number, maxCell: number, fill: number, round: boolean): Node {
-  const cell = largestCell(colors.length, height, maxCell);
+function evenColumns(count: number, height: number, max: number): { columns: number; cell: number } {
+  const options = Array.from({ length: count }, (_, i) => {
+    const rows = Math.ceil(count / (i + 1));
+    const cell = Math.floor(Math.min(max, PANEL_WIDTH / (i + 1), height / rows));
+    return { columns: i + 1, cell, empty: rows * (i + 1) - count };
+  });
+  const largest = Math.max(...options.map((o) => o.cell));
+  return options
+    .filter((o) => o.cell >= largest * EVEN_ROWS_SHARE)
+    .sort((a, b) => a.empty - b.empty || b.cell - a.cell || b.columns - a.columns)[0]!;
+}
+
+function shapeGrid(colors: string[], cell: number, fill: number, round: boolean, width: number = PANEL_WIDTH): Node {
   const size = Math.round(cell * fill);
   return el('div', {
-    style: { display: 'flex', flexWrap: 'wrap', gap: cell - size, width: PANEL_WIDTH },
+    style: { display: 'flex', flexWrap: 'wrap', gap: cell - size, width },
     children: colors.map((color) => shape(size, color, round)),
   });
 }
@@ -214,7 +264,7 @@ function drawing(schema: VisualSchema, hot: string, height: number, icon: string
       const dots = Math.min(DOT_BUDGET, Math.round(graphic.many / step));
       const legend = step > 1 ? [detail(`1 dot = ${step} ${graphic.unit}`)] : [];
       return [
-        shapeGrid([...Array<string>(dots).fill(PALETTE.ink), hot], height, 64, 0.73, true),
+        shapeGrid([...Array<string>(dots).fill(PALETTE.ink), hot], largestCell(dots + 1, height, 64), 0.73, true),
         row(
           [detail(`${graphic.total} / ${graphic.base}`), ...legend, row([shape(19, hot, true), detail(graphic.one)])],
           { justifyContent: 'space-between' },
@@ -224,7 +274,8 @@ function drawing(schema: VisualSchema, hot: string, height: number, icon: string
     case 'count': {
       const { part, whole } = graphic;
       const colors = [...Array<string>(part).fill(hot), ...Array<string>(whole - part).fill(PALETTE.ink)];
-      return [shapeGrid(colors, height, 140, 0.85, false)];
+      const { columns, cell } = evenColumns(whole, height, 140);
+      return [shapeGrid(colors, cell, 0.85, false, columns * cell)];
     }
     case 'compare': {
       const smallerShare = Math.min(graphic.share, 1 / graphic.share);
@@ -269,11 +320,13 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
   assertCaps(schema);
   const mood = MOOD_STYLES[schema.mood_variant as Mood] ?? MOOD_STYLES.neutral;
   const headlineText = [schema.headline_1, schema.headline_2].filter(Boolean).join(' ');
+  const titleLines = schema.hashtag ? hashtagLines(schema.hashtag) : [];
+  const headlineLines = titleLines.length || lines(headlineText, HEADLINE.charsPerLine);
   const quote = schema.graphic?.kind === 'quote' ? (schema.takeaway ?? '') : '';
   const barText = quote ? '' : (schema.takeaway ?? schema.risk_bar ?? '');
   const label = schema.focal_subline ?? '';
   const alone = (schema.graphic?.kind ?? 'number') === 'number' && !assets.icon;
-  const quoteRoom = quoteHeight(headlineText);
+  const quoteRoom = quoteHeight(headlineLines);
   const size = quote
     ? quoteSize(quote, quoteRoom)
     : focalSize(schema.focal_number, alone ? FOCAL_MAX_SIZE.alone : FOCAL_MAX_SIZE.drawn);
@@ -286,10 +339,11 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
       fontWeight: 900,
       color: PALETTE.ink,
       lineHeight: HEADLINE.lineHeight,
-      textTransform: 'uppercase',
-      textWrap: 'balance',
+      ...(schema.hashtag ? { flexDirection: 'column' } : { textTransform: 'uppercase', textWrap: 'balance' }),
     },
-    children: headlineText,
+    children: schema.hashtag
+      ? titleLines.map((line) => el('div', { style: { display: 'flex', whiteSpace: 'nowrap' }, children: line }))
+      : headlineText,
   });
 
   const stamp = el('div', {
@@ -336,7 +390,7 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
 
   const height = quote
     ? QUOTE.drawing
-    : drawingHeight({ headline: headlineText, bar: barText, label }, size);
+    : drawingHeight({ headlineLines, bar: barText, label }, size);
   const panel = el('div', {
     style: {
       display: 'flex',

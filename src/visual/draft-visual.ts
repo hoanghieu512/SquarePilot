@@ -139,7 +139,7 @@ export async function renderDraftVisual(
   input: DraftVisualInput,
 ): Promise<DraftVisualResult> {
   const { takeaway: _takeaway, graphic: _graphic, ...rest } = input.baseSchema;
-  const base = { ...rest, footer_source: (rest.footer_source ?? '').replace(/^CLAIM:/, 'DATA:') };
+  const base = { ...rest, hashtag: input.hashtag, footer_source: (rest.footer_source ?? '').replace(/^CLAIM:/, 'DATA:') };
   const currentYear = input.now.getUTCFullYear();
   const excludeFocal = input.excludeFocal ?? [];
   const plan =

@@ -44,11 +44,13 @@ export interface PostSentence {
   paragraph: number;
 }
 
+const DISCLAIMER = /^(?:this is )?not (?:financial|investment) advice\W*$/i;
+
 export function postSentences(body: string): PostSentence[] {
   return body
     .split('\n')
     .map((line) => line.trim())
-    .filter((line) => line !== '' && !line.startsWith('#') && !/^\*.*\*$/.test(line))
+    .filter((line) => line !== '' && !line.startsWith('#') && !/^\*.*\*$/.test(line) && !DISCLAIMER.test(line))
     .flatMap((line, paragraph) =>
       line
         .split(/(?<=[.!?]["”')]*)\s+(?=["“'($A-Z0-9])/)
@@ -109,6 +111,26 @@ function labelProblem(label: unknown, sentences: string[]): string | null {
   return foreign.length > 0
     ? `the label "${label}" uses words that are not in the sentence with the number: ${foreign.join(', ')}`
     : null;
+}
+
+const TERMS = '["“][^"”]+["”](?:(?:,? and |, )["“][^"”]+["”])*';
+const TERMS_AFTER_POSTS = new RegExp(`^(.*\\bposts): (${TERMS})(?: (?:shows? up|appears?))?$`, 'i');
+const TERMS_BEFORE_POSTS = new RegExp(`^(${TERMS}) (?:(?:shows? up|appears?) )?in (?:the )?(.*\\bposts)$`, 'i');
+const SAYS_SOMETHING =
+  /\bposts (?:(?!(?:with|on|about|in|under|for|of|from|and|or|by|at|to|where)\b)\p{L}|.*\b(?:say|use|mention|repeat|share|name|show|claim)\b)/iu;
+
+function asSentence(label: unknown): unknown {
+  if (typeof label !== 'string') return label;
+  return label
+    .trim()
+    .replace(TERMS_AFTER_POSTS, '$1 say $2')
+    .replace(TERMS_BEFORE_POSTS, '$2 say $1');
+}
+
+function countLabelProblem(label: string, whole: number, sources: string[]): string | null {
+  const counted = [...withDigits(sources.join(' ')).matchAll(POSTS_COUNTED)].some((m) => m[1] === String(whole));
+  if (!counted || (SAYS_SOMETHING.test(label) && !/:\s/.test(label))) return null;
+  return `the label "${label}" is not a sentence about the posts, write it like: top posts say "word"`;
 }
 
 const REPORTED = /\b(?:top post|another|one post|a third|widely shared|reported(?:ly)?|claims?|claimed|says|according to|citing)\b/i;
@@ -251,7 +273,7 @@ function verifyCount(raw: Fields, ctx: Context): Verified | string {
   if (p < 1 || p > w || w < 2 || w > MAX_COUNTED) return 'the count cannot be drawn';
   const stated = new RegExp(`(?<![\\w$.,])${p} (?:out )?of (?:the |all )?${w}(?![\\w%]|[.,]\\d|\\s+${SCALE_OR_UNIT}\\b)`, 'i');
   const near = ctx.sentences.filter((s) => stated.test(withDigits(s.text))).map((s) => s.text);
-  const spread = near.length === 0 ? countedOverParagraph(p, w, ctx.sentences) : [];
+  const spread = countedOverParagraph(p, w, ctx.sentences).filter((text) => !near.includes(text));
   if (near.length + spread.length === 0) return `the post does not say ${p} of ${w}`;
   return {
     focal: `${p} of ${w}`,
@@ -296,13 +318,18 @@ function verifyFocal(raw: unknown, body: string, opts: PlanOptions): PlanResult 
   if (opts.excludeFocal?.map(compactFigure).includes(verified.focal)) {
     return { ok: false, reason: `${verified.focal} was already on a card for this post` };
   }
-  const problem = labelProblem(fields.label, withLeadIn(verified.near, sentences));
+  const sources = withLeadIn(verified.near, sentences);
+  const { graphic } = verified;
+  const label = graphic.kind === 'count' ? asSentence(fields.label) : fields.label;
+  const problem =
+    labelProblem(label, sources) ??
+    (graphic.kind === 'count' ? countLabelProblem(label as string, graphic.whole, sources) : null);
   if (problem) return { ok: false, reason: problem };
   return {
     ok: true,
     plan: {
       focal: verified.focal,
-      label: drawable(fields.label as string),
+      label: drawable(label as string),
       claimed: !countsThePosts(verified) && verified.near.some((s) => REPORTED.test(s)),
       graphic: verified.graphic,
     },
@@ -426,7 +453,9 @@ Rules:
 - label and other_label: at most ${CAPS.focal_subline} characters, a complete phrase that says what
   the number is to someone who has not read the post. It is read right after
   the number: "9 of 11 / top posts use the word strong" works, "9 of 11 /
-  strong shows up" and "45K / BTC had already bled" do not. Use only words
+  strong shows up" and "45K / BTC had already bled" do not. When posts are
+  counted, say what the posts do, with a verb and no colon, and put a word they
+  repeat in quotes: "9 of 10 / top posts say "gold"". Use only words
   from the sentence that holds the number and the sentence just before it.
   Do not repeat the number.
 - takeaway: the numbers of one to three sentences that follow each other in

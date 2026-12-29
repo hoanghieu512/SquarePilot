@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CAPS, extractNumbers, hashtagToHeadline, runDataGate } from '../src/compose/data-gate.js';
+import { CAPS, extractNumbers, hashtagToHeadline, hashtagWords, runDataGate } from '../src/compose/data-gate.js';
 import type { Trend } from '../src/collect/parse-trends.js';
 import type { HashtagPost } from '../src/collect/hashtag-reader.js';
 
@@ -306,5 +306,17 @@ describe('numbers mangled by punctuation', () => {
 describe('hashtagToHeadline closing punctuation', () => {
   it('keeps the question mark on the word before it', () => {
     expect(hashtagToHeadline('#CanCloudGrowAbout70%YoY?')).toBe('CAN CLOUD GROW ABOUT 70% YOY?');
+  });
+});
+
+describe('hashtagWords', () => {
+  it.each([
+    ['#CubaToRespondMilitarilyToUSStrikes', ['#Cuba', 'To', 'Respond', 'Militarily', 'To', 'US', 'Strikes']],
+    ['#BTCReboundsAbove$60KAmidWhaleDipBuying', ['#BTC', 'Rebounds', 'Above', '$60K', 'Amid', 'Whale', 'Dip', 'Buying']],
+    ['#CanCloudGrowAbout70%YoY?', ['#Can', 'Cloud', 'Grow', 'About', '70%', 'YoY?']],
+    ['#fifa', ['#fifa']],
+  ])('cuts %s where its words meet, and keeps every letter as it was', (tag, words) => {
+    expect(hashtagWords(tag)).toEqual(words);
+    expect(hashtagWords(tag).join('')).toBe(tag);
   });
 });

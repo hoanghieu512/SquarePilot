@@ -21,6 +21,7 @@ export interface VisualSchema {
   top_label: string;
   headline_1: string;
   headline_2?: string;
+  hashtag?: string;
   focal_number: string;
   /** What the focal number is, in the post's own words (see `alignVisualToDraft`). */
   focal_subline?: string;
@@ -140,6 +141,15 @@ export function hashtagToHeadline(hashtag: string): string {
     .replace(/ (?=[?!,]+(?: |$))/g, '')
     .toUpperCase()
     .trim();
+}
+
+export function hashtagWords(hashtag: string): string[] {
+  const lengths = hashtagToHeadline(hashtag).split(' ').map((word) => word.length);
+  const letters = hashtag.replace(/^#/, '');
+  if (lengths.reduce((sum, n) => sum + n, 0) !== letters.length) return [hashtag];
+  let at = 0;
+  const words = lengths.map((n) => letters.slice(at, (at += n)));
+  return [`${hashtag.slice(0, hashtag.length - letters.length)}${words[0]}`, ...words.slice(1)];
 }
 
 /** Mixed-case or lower-case brands and plurals that no case rule can split correctly. Sorted. */

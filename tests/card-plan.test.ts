@@ -94,6 +94,45 @@ describe('verifyPlan', () => {
     expect(verifyPlan({ ...plan, label: 'whales sold' }, body, opts).ok).toBe(false);
   });
 
+  const CUBA =
+    '#T\n\n"Military", "Havana" and "president" each appear in 9 of the 10 top posts. "Canel" shows up in 8 of 10.\n\nLoud is cheap.';
+  const cubaLabel = (label: string) => {
+    const r = verifyPlan({ kind: 'count', part: 9, whole: 10, label, takeaway: [3] }, CUBA, opts);
+    return r.ok ? r.plan.label : r.reason;
+  };
+
+  it.each([
+    ['top posts: "military" and "Havana"', 'top posts say "military" and "Havana"'],
+    ['top posts: "military" shows up', 'top posts say "military"'],
+    ['"military" in the top posts', 'top posts say "military"'],
+    ['"Havana" appear in top posts', 'top posts say "Havana"'],
+    ['top posts say "military"', 'top posts say "military"'],
+    ['top posts mention president', 'top posts mention president'],
+  ])('makes the label %s a sentence after the count', (label, shown) => {
+    expect(cubaLabel(label)).toBe(shown);
+  });
+
+  it.each(['top posts', 'top posts "military"', 'top posts with "military"', 'military and president', 'top posts: president'])(
+    'refuses the label %s, which says nothing about the posts counted',
+    (label) => {
+      expect(cubaLabel(label)).toMatch(/is not a sentence/);
+    },
+  );
+
+  it('reads every place the post makes the count, not only the one that names both numbers', () => {
+    const body =
+      '#T\n\nI read the 11 most-read posts, and 9 of them use the same words: market, liquidated.\n\nNine of eleven sharing a vocabulary settles fast.\n\nLoud is cheap.';
+    const plan = { kind: 'count', part: 9, whole: 11, takeaway: [3] };
+    expect(verifyPlan({ ...plan, label: 'most-read posts use "liquidated"' }, body, opts).ok).toBe(true);
+    expect(verifyPlan({ ...plan, label: 'sharing a vocabulary' }, body, opts).ok).toBe(false);
+  });
+
+  it('never takes a disclaimer for a sentence of the post', () => {
+    const body = '#T\n\nLoud is cheap, proof is not.\n\nNot investment advice.\n\n*Not financial advice.*';
+    expect(postSentences(body).map((s) => s.text)).toEqual(['Loud is cheap, proof is not.']);
+    expect(quotePlan(body, opts)?.takeaway).toBe('Loud is cheap, proof is not.');
+  });
+
   it('accepts a small whole number the post states', () => {
     const body = '#T\n\nThe Fear and Greed Index dropped to 5 points.\n\nDates are not.';
     const plan = { kind: 'number', label: 'points on the Fear and Greed Index', takeaway: [2] };

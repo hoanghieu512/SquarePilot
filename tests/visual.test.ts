@@ -277,6 +277,63 @@ describe('the drawing', () => {
     expect(filled(card, PALETTE.ink)).toHaveLength(2);
   });
 
+  type Box = { text: string; top: number; bottom: number; left: number; right: number; width: number };
+  async function laidOut(card: unknown): Promise<Box[]> {
+    const boxes: Box[] = [];
+    await satori(card as never, {
+      width: CANVAS.width,
+      height: CANVAS.height,
+      fonts: loadFonts(),
+      onNodeDetected: (n) =>
+        boxes.push({
+          text: String(n.textContent ?? ''),
+          top: n.top,
+          bottom: n.top + n.height,
+          left: n.left,
+          right: n.left + n.width,
+          width: n.width,
+        }),
+    });
+    return boxes;
+  }
+
+  it.each([
+    [10, [5, 5]],
+    [11, [6, 5]],
+    [12, [6, 6]],
+    [8, [4, 4]],
+    [9, [3, 3, 3]],
+    [7, [7]],
+    [5, [5]],
+  ])('sets %i squares in even rows', async (whole, rows) => {
+    const card = buildCard(schema({ risk_bar: undefined, takeaway: 'Loud.', graphic: { kind: 'count', part: whole - 1, whole } }));
+    const side = Number(filled(card, PALETTE.ink)[0]!.props.style!.width);
+    const squares = (await laidOut(card)).filter((b) => b.width === side && b.bottom - b.top === side);
+    const tops = [...new Set(squares.map((b) => b.top))].sort((a, b) => a - b);
+    expect(tops.map((top) => squares.filter((b) => b.top === top).length)).toEqual(rows);
+  });
+
+  it.each([
+    ['#CubaToRespondMilitarilyToUSStrikes', 2],
+    ['#WarrenBuffettDiesAt96', 1],
+    ['#CanadaAndUSLaunchOperationNiagaraAgainstApprovalPhishing', 3],
+    ['#SaudiLedCoalitionSaysHouthisAttackedTransformerAtJeddahSubstation', 4],
+    ['#MMMMMMMMWWWWWWWWMMMMMMMMWWWWWWWW', 3],
+  ])('titles the card with the whole hashtag %s, inside the card', async (hashtag, count) => {
+    const card = buildCard(
+      schema({ hashtag, risk_bar: undefined, takeaway: 'x '.repeat(44).trim(), focal_number: '9 of 10', graphic: { kind: 'count', part: 9, whole: 10 } }),
+    );
+    expect(JSON.stringify(card)).not.toContain('US JOBLESS CLAIMS');
+    const boxes = await laidOut(card);
+    const titles = boxes.filter((b) => b.text !== '' && hashtag.includes(b.text) && b.bottom <= 64 + count * 63 + 1);
+    const byTop = [...new Map(titles.map((b) => [b.top, b])).values()];
+    expect(byTop.map((b) => b.text).join('')).toBe(hashtag);
+    expect(byTop).toHaveLength(count);
+    for (const b of boxes) expect(b.right).toBeLessThanOrEqual(CANVAS.width);
+    for (const b of byTop) expect(b.right).toBeLessThanOrEqual(CANVAS.width - 64 + 1);
+    expect(boxes.find((b) => b.text.startsWith('DATA:'))!.bottom).toBeLessThanOrEqual(CANVAS.height - 64 + 1);
+  }, 60_000);
+
   it.each([0.0093, 0.5, 3, 200])('draws two amounts to one scale by area (share %s)', (share) => {
     const card = buildCard(
       schema({ risk_bar: undefined, graphic: { kind: 'compare', other: '$200B', otherLabel: 'disappeared', share } }),
@@ -335,6 +392,16 @@ describe('the drawing', () => {
       expect(box(quote).bottom).toBeLessThan(box('137.3K views / 1.9K posts').top);
       expect(box('DATA: Binance Square · 2026-09-30').bottom).toBeLessThanOrEqual(CANVAS.height);
     }
+  }, 60_000);
+
+  it('keeps a long quote clear of a hashtag over four lines', async () => {
+    const quote = "I wouldn't accept any 2027 call, high or low, until it says what would prove it wrong.";
+    const hashtag = '#SaudiLedCoalitionSaysHouthisAttackedTransformerAtJeddahSubstation';
+    const boxes = await laidOut(buildCard({ ...quoted(quote), hashtag }));
+    const box = (text: string) => boxes.find((b) => b.text === text)!;
+    expect(box(quote).top).toBeGreaterThan(64 + 4 * 63);
+    expect(box(quote).bottom).toBeLessThan(box('137.3K views / 1.9K posts').top);
+    expect(box('DATA: Binance Square · 2026-09-30').bottom).toBeLessThanOrEqual(CANVAS.height - 64 + 1);
   }, 60_000);
 
   it('keeps the attention figures in sight when the number stands alone', () => {

@@ -63,6 +63,13 @@ describe('the card of a draft', () => {
     });
   });
 
+  it('carries the hashtag of the post, whichever way the card was planned', async () => {
+    await renderDraftVisual(db, { ...input(), plan: async () => PLAN });
+    await renderDraftVisual(db, { ...input(), plan: async () => null });
+    await renderDraftVisual(db, { ...input(), excludeFocal: ['254'] });
+    expect(drawn.map((s) => s.hashtag)).toEqual(['#Tag', '#Tag', '#Tag']);
+  });
+
   it('draws the views per post when there is no plan', async () => {
     await renderDraftVisual(db, { ...input(), plan: async () => null });
     expect(drawn[0]).toMatchObject({ focal_number: '254', graphic: { kind: 'ratio' } });
