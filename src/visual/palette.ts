@@ -54,3 +54,101 @@ export const CANVAS = { width: 1080, height: 1350 } as const;
 /** §6: minimum 40px each side, and the two footer lines must not overlap. */
 export const PADDING = 64;
 export const FOOTER_PADDING = 48;
+
+export interface Theme {
+  page: string;
+  title: string;
+  panel: string;
+  text: string;
+  hot: string;
+  onHot: string;
+  barBg: string;
+  barText: string;
+  source: string;
+  brand: string;
+  texture: number;
+}
+
+const DEEP_GREEN = '#36583f';
+const LIGHT_INK = '#3b2e22';
+
+const ON_PAPER = { panel: PALETTE.paper, text: PALETTE.ink, onHot: PALETTE.paper } as const;
+const INK_BAR = { barBg: PALETTE.ink, barText: PALETTE.paper } as const;
+
+export const PAPER_THEME: Theme = {
+  ...ON_PAPER,
+  ...INK_BAR,
+  page: PALETTE.paper,
+  title: PALETTE.ink,
+  panel: PALETTE.paperShadow,
+  hot: PALETTE.burntOrange,
+  source: PALETTE.grayBrown,
+  brand: PALETTE.brandPurple,
+  texture: 0.55,
+};
+
+export const THEMES: readonly Theme[] = [
+  PAPER_THEME,
+  {
+    ...ON_PAPER,
+    ...INK_BAR,
+    page: PALETTE.burntOrange,
+    title: PALETTE.ink,
+    hot: PALETTE.burntOrange,
+    source: PALETTE.ink,
+    brand: PALETTE.ink,
+    texture: 0.1,
+  },
+  {
+    page: PALETTE.ink,
+    title: PALETTE.paper,
+    panel: LIGHT_INK,
+    text: PALETTE.paper,
+    hot: PALETTE.burntOrange,
+    onHot: PALETTE.ink,
+    barBg: PALETTE.paper,
+    barText: PALETTE.ink,
+    source: PALETTE.paperShadow,
+    brand: PALETTE.paperShadow,
+    texture: 0.05,
+  },
+  {
+    ...PAPER_THEME,
+    panel: PALETTE.burntOrange,
+    hot: PALETTE.paper,
+    onHot: PALETTE.ink,
+  },
+  {
+    ...ON_PAPER,
+    ...INK_BAR,
+    page: DEEP_GREEN,
+    title: PALETTE.paper,
+    hot: DEEP_GREEN,
+    source: PALETTE.paper,
+    brand: PALETTE.paper,
+    texture: 0.08,
+  },
+  {
+    page: PALETTE.paperShadow,
+    title: PALETTE.ink,
+    panel: PALETTE.ink,
+    text: PALETTE.paper,
+    hot: PALETTE.burntOrange,
+    onHot: PALETTE.ink,
+    barBg: PALETTE.burntOrange,
+    barText: PALETTE.ink,
+    source: PALETTE.ink,
+    brand: PALETTE.ink,
+    texture: 0.2,
+  },
+  {
+    ...ON_PAPER,
+    ...INK_BAR,
+    page: PALETTE.brandPurple,
+    title: PALETTE.paper,
+    hot: PALETTE.brandPurple,
+    source: PALETTE.paper,
+    brand: PALETTE.paper,
+    texture: 0.08,
+  },
+];

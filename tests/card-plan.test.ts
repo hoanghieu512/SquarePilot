@@ -25,6 +25,13 @@ const COMPARE_BODY = [
   '',
   'One is a scoreboard. The other is a mechanism.',
 ].join('\n');
+const CONTRAST_BODY = [
+  '#Tag',
+  '',
+  '8 of the 10 top posts say "capital".',
+  '',
+  "I'd call this a markdown first, and I wouldn't call it an exit until something shows those coins were sold. Shared words aren't shared understanding.",
+].join('\n');
 const opts = { currentYear: 2026 };
 const at = (body: string, text: string) => postSentences(body).findIndex((s) => s.text === text) + 1;
 
@@ -55,6 +62,7 @@ describe('verifyPlan', () => {
         label: 'views per post',
         takeaway: "The attention is already here. The confidence isn't.",
         claimed: false,
+        aboutFeed: true,
         graphic: { kind: 'ratio', many: 61244 / 241, total: '61,244 views', base: '241 posts', one: '1 post', unit: 'views' },
       },
     });
@@ -359,6 +367,42 @@ describe('verifyPlan', () => {
   });
 });
 
+describe('a contrast', () => {
+  const plan = (text: string, is: string, not: string) =>
+    verifyPlan({ kind: 'contrast', is, not, takeaway: [1] }, `#T\n\nNumbers move.\n\n${text}`, opts);
+
+  it.each([
+    ["I'd call this a markdown first, and I wouldn't call it an exit until something changes.", 'markdown', 'an exit'],
+    ["You aren't looking at a debate. You're looking at a settled framing.", 'settled framing', 'debate'],
+    ["Agreement on vocabulary isn't agreement on evidence.", 'vocabulary', 'evidence'],
+    ["The attention is already here. The confidence isn't.", 'attention', 'confidence'],
+    ['It is a forecast rather than a decision.', 'forecast', 'decision'],
+    ["It isn't a rally, it's a squeeze.", 'squeeze', 'rally'],
+  ])('takes the two sides of: %s', (text, is, not) => {
+    expect(plan(text, is, not)).toMatchObject({ ok: true, plan: { focal: '', graphic: { kind: 'contrast' } } });
+  });
+
+  it.each([
+    ['the sides swapped', "I'd call this a markdown, and I wouldn't call it an exit.", 'exit', 'markdown'],
+    ['a side the post never denies', 'It could be a markdown or an exit.', 'markdown', 'exit'],
+    ['a side that is only doubted', "It is a markdown. I can't tell whether it is an exit.", 'markdown', 'exit'],
+    ['not only', 'It is a markdown and not only an exit.', 'markdown', 'exit'],
+    ['two paragraphs', "It is a markdown.\n\nIt isn't an exit.", 'markdown', 'exit'],
+    ['words from elsewhere', "It is a markdown, it isn't an exit.", 'discount', 'exit'],
+    ['a pronoun', "It is a markdown, it isn't an exit.", 'it', 'exit'],
+    ['a long term', "It is a very slow and steady markdown, it isn't an exit.", 'very slow and steady markdown', 'exit'],
+  ])('refuses %s', (_name, text, is, not) => {
+    expect(plan(text, is, not).ok).toBe(false);
+  });
+
+  it('marks a reported contrast as a claim, and is not drawn twice for a post', () => {
+    const text = "One top post says it is a markdown, it isn't an exit.";
+    expect(plan(text, 'markdown', 'exit')).toMatchObject({ ok: true, plan: { claimed: true } });
+    const raw = { kind: 'contrast', is: 'markdown', not: 'exit', takeaway: [2] };
+    expect(verifyPlan(raw, CONTRAST_BODY, { ...opts, excludeFocal: ['Markdown'] }).ok).toBe(false);
+  });
+});
+
 describe('attentionPlan', () => {
   it('draws the views per post a draft works out, with no model', () => {
     expect(attentionPlan(RATIO_BODY, opts)).toMatchObject({ focal: '254', label: 'views per post', graphic: { kind: 'ratio' } });
@@ -371,15 +415,47 @@ describe('attentionPlan', () => {
 
 describe('createCardPlanner', () => {
   const good = JSON.stringify({ kind: 'number', focal: '254', label: 'views per post', takeaway: [4, 5] });
+  const contrast = JSON.stringify({ kind: 'contrast', is: 'markdown', not: 'exit', takeaway: [3] });
+  const count = JSON.stringify({ kind: 'count', part: 8, whole: 10, label: 'top posts say "capital"', takeaway: [3] });
   const planner = (complete: ReturnType<typeof vi.fn>) =>
     createCardPlanner({ complete } as unknown as LlmClient);
 
   it('asks once when the first answer holds', async () => {
-    const complete = vi.fn(async () => ({ text: `Here:\n${good}` }));
-    const plan = await planner(complete)({ body: RATIO_BODY, currentYear: 2026, excludeFocal: [], draftId: 7 });
-    expect(plan?.focal).toBe('254');
+    const complete = vi.fn(async () => ({ text: `Here:\n${contrast}` }));
+    const plan = await planner(complete)({ body: CONTRAST_BODY, currentYear: 2026, excludeFocal: [], draftId: 7 });
+    expect(plan?.graphic).toEqual({ kind: 'contrast', is: 'Markdown', not: 'Exit' });
     expect(complete).toHaveBeenCalledTimes(1);
     expect(complete.mock.calls[0]![0]).toMatchObject({ purpose: 'card-plan', tier: 'free', draftId: 7 });
+  });
+
+  it('asks for the main point when the plan only counts posts', async () => {
+    const texts = [count, contrast];
+    const complete = vi.fn(async () => ({ text: texts.shift()! }));
+    const plan = await planner(complete)({ body: CONTRAST_BODY, currentYear: 2026, excludeFocal: [] });
+    expect(plan?.graphic.kind).toBe('contrast');
+    expect((complete.mock.calls[1]![0] as { user: string }).user).toContain('counts posts or views');
+  });
+
+  it('draws the count after all when the model has nothing better', async () => {
+    const same = vi.fn(async () => ({ text: count }));
+    expect((await planner(same)({ body: CONTRAST_BODY, currentYear: 2026, excludeFocal: [] }))?.focal).toBe('8 of 10');
+    expect(same).toHaveBeenCalledTimes(2);
+
+    const texts = [count, '{}', '{}'];
+    const worse = vi.fn(async () => ({ text: texts.shift()! }));
+    expect((await planner(worse)({ body: CONTRAST_BODY, currentYear: 2026, excludeFocal: [] }))?.focal).toBe('8 of 10');
+    expect(worse).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the count when the second call fails', async () => {
+    const complete = vi.fn().mockResolvedValueOnce({ text: count }).mockRejectedValueOnce(new LlmError('down', false));
+    expect((await planner(complete)({ body: CONTRAST_BODY, currentYear: 2026, excludeFocal: [] }))?.focal).toBe('8 of 10');
+  });
+
+  it('tells the model how the last cards were drawn', async () => {
+    const complete = vi.fn(async () => ({ text: contrast }));
+    await planner(complete)({ body: CONTRAST_BODY, currentYear: 2026, excludeFocal: [], recentKinds: ['count', 'number'] });
+    expect((complete.mock.calls[0]![0] as { user: string }).user).toContain('drawn as: count, number');
   });
 
   it('asks again with the reason, then draws the views per post', async () => {

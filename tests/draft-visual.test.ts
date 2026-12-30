@@ -52,7 +52,7 @@ describe('the card of a draft', () => {
   it('follows the plan, and names a reported figure as a claim', async () => {
     const plan = vi.fn(async () => PLAN);
     await renderDraftVisual(db, { ...input(), plan });
-    expect(plan).toHaveBeenCalledWith({ body: BODY, currentYear: 2026, excludeFocal: [], draftId });
+    expect(plan).toHaveBeenCalledWith({ recentKinds: [], body: BODY, currentYear: 2026, excludeFocal: [], draftId });
     expect(drawn[0]).toMatchObject({
       focal_number: '13%',
       focal_subline: '$BTC fell',
@@ -61,6 +61,23 @@ describe('the card of a draft', () => {
       footer_source: 'CLAIM: Binance Square · 2026-12-26',
       stat_tiles: [{ label: 'views' }, { label: 'posts' }],
     });
+  });
+
+  it('draws two contrasts in a row differently, and tells the planner what came before', async () => {
+    const contrast = { ...PLAN, focal: '', label: '', graphic: { kind: 'contrast', is: 'Markdown', not: 'Exit' } as const };
+    const plan = vi.fn(async () => contrast);
+    await renderDraftVisual(db, { ...input(), plan });
+    db.prepare(`UPDATE visuals SET image_url = 'https://x', offered_at = ?`).run(NOW.toISOString());
+    const next = seedDraft(db, { body: BODY });
+    await renderDraftVisual(db, { ...input(), draftId: next, plan });
+    expect(drawn.map((s) => s.style)).toEqual([
+      { theme: 0, frame: 0, look: 0 },
+      { theme: 1, frame: 1, look: 1 },
+    ]);
+    expect(plan).toHaveBeenLastCalledWith(expect.objectContaining({ recentKinds: ['contrast'] }));
+
+    await renderNewVisual(db, draftId, { visualDir: '/v', now: NOW, render, plan });
+    expect(plan).toHaveBeenLastCalledWith(expect.objectContaining({ excludeFocal: ['Markdown'] }));
   });
 
   it('carries the hashtag of the post, whichever way the card was planned', async () => {

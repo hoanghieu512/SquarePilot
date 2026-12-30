@@ -8,6 +8,7 @@ import { extractFigures, isSupported, type Figure } from './fact-figures.js';
 const logger = createLogger('card-plan');
 
 const MAX_ASKS = 2;
+const MAX_CONTRAST_WORDS = 3;
 const MIN_DRAWN_RATIO = 3;
 const MAX_COUNTED = 40;
 const SHORTEST_QUOTE = 20;
@@ -21,6 +22,7 @@ export interface CardPlan {
   takeaway?: string;
   claimed: boolean;
   graphic: CardGraphic;
+  aboutFeed?: boolean;
 }
 
 export interface PlanOptions {
@@ -34,6 +36,7 @@ export interface CardPlanInput {
   body: string;
   currentYear: number;
   excludeFocal: string[];
+  recentKinds?: string[];
   draftId?: number;
 }
 
@@ -305,9 +308,81 @@ function countsThePosts({ graphic, near, countsPosts }: Verified): boolean {
   return graphic.kind === 'count' && near.some((s) => /\bposts\b/i.test(s));
 }
 
+function talksAboutFeed(verified: Verified): boolean {
+  if (countsThePosts(verified)) return true;
+  if (verified.graphic.kind !== 'number') return false;
+  const escaped = verified.focal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const counted = new RegExp(`(?<![\\w$.,])${escaped} (?:[\\w-]+ ){0,3}(?:posts|views)\\b`, 'i');
+  return verified.near.some((s) => counted.test(withDigits(s)));
+}
+
+const NEGATION = /\b(?:not|never|no|without|cannot|rather than|instead of|\p{L}+n['’]t)(?![\p{L}'’])/giu;
+const BREAKS_NEGATION = /[.;:!?]|\b(?:whether|if|only|just|until|unless|but|tell|know|sure|yet|because)\b/i;
+const CLAUSE_BREAK = /[,.;:!?()]|\b(?:but|and|while)\b/i;
+const DENIED_AFTER = /^\s+(?:is|are|was|were|does|do|did|has|have)(?:n['’]t| not)\W*$/i;
+const EMPTY_TERM = /^(?:it|this|that|these|those|they|them|one|something|anything|everything|nothing|what|which|who|you|we|i)$/i;
+
+function termIn(text: string, term: string): { start: number; end: number }[] {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return [...text.matchAll(new RegExp(`(?<![\\p{L}\\p{N}$])${escaped}(?![\\p{L}\\p{N}'’])`, 'giu'))].map((m) => ({
+    start: m.index,
+    end: m.index + m[0].length,
+  }));
+}
+
+function isDenied(text: string, term: string, stop: RegExp, other: string): boolean {
+  return termIn(text, term).some(({ start, end }) => {
+    if (DENIED_AFTER.test(text.slice(end))) return true;
+    return [...text.slice(0, start).matchAll(NEGATION)].some((m) => {
+      const between = text.slice(m.index + m[0].length, start);
+      return !stop.test(between) && termIn(between, other).length === 0;
+    });
+  });
+}
+
+function contrastTerm(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const term = drawable(value).replace(/^(?:an?|the)\s+/i, '').replace(/[.,;:!?]+$/, '');
+  const words = wordsOf(term);
+  if (words.length === 0 || words.length > MAX_CONTRAST_WORDS || term.length > CAPS.contrast_term) return null;
+  if (EMPTY_TERM.test(term) || HANGING_WORDS.has(words[0]!) || HANGING_WORDS.has(words.at(-1)!)) return null;
+  return term;
+}
+
+const capitalised = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
+function verifyContrast(raw: Fields, sentences: PostSentence[], opts: PlanOptions): PlanResult {
+  const [is, not] = [contrastTerm(raw.is), contrastTerm(raw.not)];
+  if (!is || !not) {
+    return {
+      ok: false,
+      reason: `is and not must each be 1 to ${MAX_CONTRAST_WORDS} telling words, at most ${CAPS.contrast_term} characters`,
+    };
+  }
+  if (termIn(is, not).length > 0 || termIn(not, is).length > 0) return { ok: false, reason: 'is and not say the same' };
+  const denials = sentences.flatMap((s, i) => (isDenied(s.text, not, BREAKS_NEGATION, is) ? [i] : []));
+  if (denials.length === 0) return { ok: false, reason: `no sentence of the post says it is not "${not}"` };
+  const near = denials
+    .map((i) =>
+      [i, i - 1, i + 1]
+        .filter((n) => sentences[n]?.paragraph === sentences[i]!.paragraph)
+        .filter((n) => termIn(sentences[n]!.text, is).length > 0 && !isDenied(sentences[n]!.text, is, CLAUSE_BREAK, not))
+        .slice(0, 1)
+        .flatMap((n) => [sentences[i]!.text, sentences[n]!.text]),
+    )
+    .find((found) => found.length > 0);
+  if (!near) return { ok: false, reason: `the post does not set "${is}" against "${not}" in one place` };
+  const graphic = { kind: 'contrast', is: capitalised(is), not: capitalised(not) } as const;
+  if (opts.excludeFocal?.includes(graphic.is)) {
+    return { ok: false, reason: `${graphic.is} was already on a card for this post` };
+  }
+  return { ok: true, plan: { focal: '', label: '', claimed: near.some((s) => REPORTED.test(s)), graphic } };
+}
+
 function verifyFocal(raw: unknown, body: string, opts: PlanOptions): PlanResult {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { ok: false, reason: 'not a JSON object' };
   const fields = raw as Fields;
+  if (fields.kind === 'contrast') return verifyContrast(fields, postSentences(body), opts);
   if (!['ratio', 'count', 'compare', 'number'].includes(fields.kind as string)) {
     return { ok: false, reason: `unknown kind "${String(fields.kind)}"` };
   }
@@ -332,6 +407,7 @@ function verifyFocal(raw: unknown, body: string, opts: PlanOptions): PlanResult 
       label: drawable(label as string),
       claimed: !countsThePosts(verified) && verified.near.some((s) => REPORTED.test(s)),
       graphic: verified.graphic,
+      ...(talksAboutFeed(verified) ? { aboutFeed: true } : {}),
     },
   };
 }
@@ -418,29 +494,38 @@ export function attentionPlan(body: string, opts: PlanOptions): CardPlan | null 
 }
 
 const SYSTEM = `You plan the picture that goes with a short post. A reader scrolling a phone
-sees the picture before the text, so it must carry the post's main point: one
-big number, a label saying what that number is, a simple drawing of it, and
-one line of the author's own conclusion.
+sees the picture before the text, so it must carry the post's main point: what
+the author says about the subject of the hashtag, in one drawing with very few
+words, and one line of the author's own conclusion.
+
+How often posts repeat a word, or how many views and posts a tag has, is
+almost never the main point. It is how the author got there. Draw it only when
+the post says nothing else.
 
 Pick the number the author's argument rests on, not the biggest or the first.
 A price level or percentage from the headline is rarely it when the post goes
 on to argue about something else.
 
 Kinds of drawing, use the first that truly fits the main point:
-- "count": the post says some number out of a small total did something
-  ("9 of 11 top posts"). Drawn as squares.
+- "contrast": the author says it is one thing and not another ("I'd call this a
+  markdown, I wouldn't call it an exit"). Two short terms, the second one
+  struck through. Many posts turn on such a line, so look for it first. The two
+  terms must tell a stranger what the author thinks of the subject.
 - "compare": the point is how far apart two amounts of the same unit are
   ($ against $, or % against %). Not for a price moving between two levels.
 - "ratio": the post divides one total by another ("254 views per post"), or
   sets one total against another ("31,707 views on just 53 posts"), and argues
   from it. The focal number is the result, or one of the two totals. Drawn as
   dots.
+- "count": the post says some number out of a small total did something
+  ("7 of 9 banks"). Drawn as squares.
 - "number": none of the above. The number stands alone.
 - "quote": the last resort, only when no count is listed and no number is worth
   a card. One sentence of at most ${SHORT_QUOTE} characters becomes the picture.
   People look at a card, they do not read it: a drawing always beats a quote.
 
 Reply with one JSON object and nothing else:
+{"kind": "contrast", "is": "markdown", "not": "exit", "takeaway": [5]}
 {"kind": "count", "part": 9, "whole": 11, "label": "...", "takeaway": [12]}
 {"kind": "compare", "focal": "$1.86B", "label": "...", "other": "$200B", "other_label": "...", "takeaway": [4, 5]}
 {"kind": "ratio", "focal": "254", "label": "views per post", "total": "61,244 views", "base": "241 posts", "takeaway": [8, 9]}
@@ -448,6 +533,9 @@ Reply with one JSON object and nothing else:
 {"kind": "quote", "takeaway": [7]}
 
 Rules:
+- is and not: 1 to ${MAX_CONTRAST_WORDS} words each, at most ${CAPS.contrast_term} characters, copied exactly from the
+  same sentence or two neighbouring ones. The post itself must deny the "not"
+  term there. Nouns that weigh the same, no pronouns.
 - focal and other: copied exactly from the list of numbers. Never a year or a date.
 - total and base: copied exactly from the post, number and noun.
 - label and other_label: at most ${CAPS.focal_subline} characters, a complete phrase that says what
@@ -480,9 +568,16 @@ function buildPrompt(input: CardPlanInput, refusal: string | null): string {
     ...(input.excludeFocal.length > 0
       ? ['', `Already used on a card for this post, pick another: ${input.excludeFocal.join(' | ')}`]
       : []),
+    ...(input.recentKinds?.length
+      ? ['', `The last cards were drawn as: ${input.recentKinds.join(', ')}. When two kinds fit equally well, take another one.`]
+      : []),
     ...(refusal ? ['', `Your last plan was refused: ${refusal}. Send a corrected one.`] : []),
   ].join('\n');
 }
+
+const ABOUT_FEED_REFUSAL =
+  'it counts posts or views, which is not what the author says about the subject. Look for a contrast the author ' +
+  'draws, or a figure of the subject itself. Only if the post truly has neither, send the same plan again';
 
 function parsePlan(text: string): unknown {
   const match = text.match(/\{[\s\S]*\}/);
@@ -498,7 +593,8 @@ export function createCardPlanner(llm: LlmClient): CardPlanner {
   return async (input) => {
     let refusal: string | null = null;
     let raw: unknown = null;
-    for (let ask = 1; ask <= MAX_ASKS; ask++) {
+    let held: CardPlan | null = null;
+    for (let ask = 1; ask <= (held ? MAX_ASKS + 1 : MAX_ASKS); ask++) {
       let text: string;
       try {
         const result = await llm.complete({
@@ -513,14 +609,17 @@ export function createCardPlanner(llm: LlmClient): CardPlanner {
         text = result.text;
       } catch (err) {
         logger.warn('No card plan', { reason: err instanceof Error ? err.message : String(err) });
-        return null;
+        return held;
       }
       raw = parsePlan(text);
       const verified = verifyPlan(raw, input.body, input);
-      if (verified.ok) return verified.plan;
-      refusal = verified.reason;
-      logger.warn(`Card plan ${ask}/${MAX_ASKS} refused`, { reason: refusal });
+      if (verified.ok && !verified.plan.aboutFeed) return verified.plan;
+      if (verified.ok && held) return held;
+      if (verified.ok) held = verified.plan;
+      refusal = verified.ok ? ABOUT_FEED_REFUSAL : verified.reason;
+      logger.warn(`Card plan ${ask} refused`, { reason: refusal });
     }
+    if (held) return held;
     const sound = planWithoutFullTakeaway(raw, input.body, input) ?? attentionPlan(input.body, input);
     if (sound) return sound;
     const quote = quoteResult((raw as Fields | null)?.takeaway, postSentences(input.body), input);

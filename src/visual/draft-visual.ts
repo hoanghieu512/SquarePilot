@@ -1,8 +1,10 @@
 import path from 'node:path';
 import type Database from 'better-sqlite3';
-import type { VisualSchema } from '../compose/data-gate.js';
+import { cardSubject, type CardGraphic, type CardStyle, type VisualSchema } from '../compose/data-gate.js';
 import { alignVisualToDraft } from '../compose/visual-alignment.js';
 import { attentionPlan, quotePlan, type CardPlan, type CardPlanner } from '../compose/card-plan.js';
+import { FRAMES, LOOKS } from './layout.js';
+import { THEMES } from './palette.js';
 import { renderToFile, type RenderResult } from './render.js';
 
 /**
@@ -100,8 +102,38 @@ export function shownFocals(db: Database.Database, draftId: number): string[] {
     .all(draftId) as { schema_json: string }[];
   return rows
     .map((r) => JSON.parse(r.schema_json) as Partial<VisualSchema>)
-    .map((schema) => (schema.graphic?.kind === 'quote' ? schema.takeaway : schema.focal_number))
+    .map(cardSubject)
     .filter((f): f is string => typeof f === 'string' && f.length > 0);
+}
+
+const RECENT_CARDS = 2;
+
+function recentKinds(db: Database.Database, draftId: number): string[] {
+  const rows = db
+    .prepare(
+      `SELECT schema_json FROM visuals
+       WHERE id IN (SELECT MAX(id) FROM visuals WHERE draft_id < ? AND offered_at IS NOT NULL GROUP BY draft_id)
+       ORDER BY draft_id DESC LIMIT ?`,
+    )
+    .all(draftId, RECENT_CARDS) as { schema_json: string }[];
+  return rows.map((r) => (JSON.parse(r.schema_json) as Partial<VisualSchema>).graphic?.kind ?? 'number');
+}
+
+function nextStyle(db: Database.Database, kind: CardGraphic['kind']): CardStyle {
+  const last = (where: string, ...args: string[]): Partial<CardStyle> | undefined => {
+    const r = db
+      .prepare(`SELECT json_extract(schema_json, '$.style') AS style FROM visuals ${where} ORDER BY id DESC LIMIT 1`)
+      .get(...args) as { style: string | null } | undefined;
+    return r && (JSON.parse(r.style ?? '{}') as Partial<CardStyle>);
+  };
+  const after = (used: number | undefined, size: number): number => ((used ?? 0) + 1) % size;
+  const card = last('');
+  const sameKind = last(`WHERE COALESCE(json_extract(schema_json, '$.graphic.kind'), 'number') = ?`, kind);
+  return {
+    theme: card ? after(card.theme, THEMES.length) : 0,
+    frame: card ? after(card.frame, FRAMES.length) : 0,
+    look: sameKind ? after(sameKind.look, LOOKS[kind]) : 0,
+  };
 }
 
 export function setVisualImageUrl(db: Database.Database, visualId: number, url: string): void {
@@ -143,13 +175,16 @@ export async function renderDraftVisual(
   const currentYear = input.now.getUTCFullYear();
   const excludeFocal = input.excludeFocal ?? [];
   const plan =
-    (await input.plan?.({ body: input.body, currentYear, excludeFocal, draftId: input.draftId })) ??
+    (await input.plan?.({ body: input.body, currentYear, excludeFocal, recentKinds: recentKinds(db, input.draftId), draftId: input.draftId })) ??
     attentionPlan(input.body, { currentYear, excludeFocal });
 
-  const planned = (chosen: CardPlan) => ({
-    schema: applyPlan(base, chosen),
-    changed: [`focal_number ${base.focal_number || '(none)'} -> ${chosen.focal || '(none)'} (${chosen.graphic.kind})`],
-  });
+  const planned = (chosen: CardPlan) => {
+    const schema = applyPlan(base, chosen);
+    return {
+      schema,
+      changed: [`focal_number ${base.focal_number || '(none)'} -> ${cardSubject(schema) || '(none)'} (${chosen.graphic.kind})`],
+    };
+  };
   let drawn: { schema: Partial<VisualSchema>; changed: string[] };
   if (plan) {
     drawn = planned(plan);
@@ -163,7 +198,8 @@ export async function renderDraftVisual(
       drawn = planned(quote);
     }
   }
-  const { schema, changed } = drawn;
+  const { changed } = drawn;
+  const schema = { ...drawn.schema, style: nextStyle(db, drawn.schema.graphic?.kind ?? 'number') };
 
   // One file per card, so a new visual never overwrites the one already on
   // the owner's phone and a rewrite never overwrites the draft it replaces.

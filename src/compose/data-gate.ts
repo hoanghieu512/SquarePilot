@@ -11,8 +11,15 @@ export type CardGraphic =
   | { kind: 'ratio'; many: number; total: string; base: string; one: string; unit: string }
   | { kind: 'count'; part: number; whole: number }
   | { kind: 'compare'; other: string; otherLabel: string; share: number }
+  | { kind: 'contrast'; is: string; not: string }
   | { kind: 'number' }
   | { kind: 'quote' };
+
+export interface CardStyle {
+  theme: number;
+  frame: number;
+  look: number;
+}
 
 /** Mirrors §7 of visual-guidelines-retro-vintage.md. Field names match the file. */
 export interface VisualSchema {
@@ -26,6 +33,7 @@ export interface VisualSchema {
   /** What the focal number is, in the post's own words (see `alignVisualToDraft`). */
   focal_subline?: string;
   graphic?: CardGraphic;
+  style?: CardStyle;
   takeaway?: string;
   stat_tiles: StatTile[];
   risk_bar?: string;
@@ -44,6 +52,11 @@ export interface VisualSchema {
 /** §7: missing two or more of these means stop, do not invent numbers. */
 export const CORE_FIELDS = ['focal_number', 'headline_1', 'stat_tiles'] as const;
 
+export function cardSubject(schema: Partial<VisualSchema>): string | undefined {
+  if (schema.graphic?.kind === 'contrast') return schema.graphic.is;
+  return schema.graphic?.kind === 'quote' ? schema.takeaway : schema.focal_number;
+}
+
 export const BRAND_MARK = '@lavopavden · exploits / tokenomics';
 
 export type DataGateResult =
@@ -61,6 +74,7 @@ export const CAPS = {
   stat_value: 8,
   bar: 45,
   takeaway: 90,
+  contrast_term: 18,
 } as const;
 
 const NUMBER_RE = /(?<![\w.])(\$?\d[\d,.]*\s?(?:%|[KMBT]\b|billion|million|trillion)?)/gi;
