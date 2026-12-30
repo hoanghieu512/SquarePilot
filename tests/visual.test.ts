@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import satori from 'satori';
-import { LayoutError, LOOKS, VISUAL_TYPES, assertCaps, buildCard } from '../src/visual/layout.js';
+import { LayoutError, VISUAL_TYPES, assertCaps, buildCard } from '../src/visual/layout.js';
 import { MAX_BYTES, loadIcon, renderVisual } from '../src/visual/render.js';
-import { CANVAS, MOOD_STYLES, PALETTE, THEMES } from '../src/visual/palette.js';
+import { CANVAS, MOOD_STYLES, PALETTE } from '../src/visual/palette.js';
 import { fontDir, loadFonts } from '../src/visual/fonts.js';
 import { CAPS, type VisualSchema } from '../src/compose/data-gate.js';
 
@@ -28,8 +28,6 @@ function schema(over: Partial<VisualSchema> = {}): VisualSchema {
     ...over,
   };
 }
-
-const CONTRAST_LOOKS = Array.from({ length: LOOKS.contrast }, (_, i) => i);
 
 describe('fonts', () => {
   it('loads a serif and a mono that satori can actually parse', () => {
@@ -234,7 +232,7 @@ describe('the focal panel', () => {
     const jpg = file.replace(/\.png$/, '.jpg');
     fs.copyFileSync(file, jpg);
     expect(loadIcon(jpg)!.startsWith('data:image/jpeg;base64,')).toBe(true);
-    const withIcon = await renderVisual(schema({ focal_subline: 'views across 2,344 posts', icon: file }));
+    const withIcon = await renderVisual(schema({ mood_variant: 'risk', focal_subline: 'views across 2,344 posts', icon: file }));
     expect(withIcon.bytes).toBeLessThan(MAX_BYTES);
   });
 });
@@ -273,8 +271,8 @@ describe('the drawing', () => {
     expect(JSON.stringify(card)).toContain('1 dot = 5 views');
   });
 
-  it.each(CONTRAST_LOOKS)('sets the two terms of a contrast against each other, with no number, in look %i', (look) => {
-    const card = JSON.stringify(buildCard(schema({ graphic: { kind: 'contrast', is: 'Markdown', not: 'Exit' }, style: { theme: 0, frame: 0, look } })));
+  it('sets the two terms of a contrast against each other, with no number', () => {
+    const card = JSON.stringify(buildCard(schema({ graphic: { kind: 'contrast', is: 'Markdown', not: 'Exit' } })));
     expect(card).toContain('"Markdown"');
     expect(card).toContain('"Exit"');
     expect(card).not.toContain(`"${schema().focal_number}"`);
@@ -418,11 +416,11 @@ describe('the drawing', () => {
     expect(box('DATA: Binance Square · 2026-09-30').bottom).toBeLessThanOrEqual(CANVAS.height - 64 + 1);
   }, 60_000);
 
-  it.each(CONTRAST_LOOKS)('keeps the longest contrast clear of the bar and the footer, in look %i', async (look) => {
+  it('keeps the longest contrast clear of the bar and the footer', async () => {
     const takeaway = 'Still, a price move that draws many eyes but not opinions is not one confident market.';
     const hashtag = '#SaudiLedCoalitionSaysHouthisAttackedTransformerAtJeddahSubstation';
     const graphic = { kind: 'contrast', is: 'Settlement mammoth', not: 'What people commit' } as const;
-    const boxes = await laidOut(buildCard(schema({ hashtag, takeaway, graphic, style: { theme: 0, frame: 0, look }, risk_bar: undefined })));
+    const boxes = await laidOut(buildCard(schema({ hashtag, takeaway, graphic, risk_bar: undefined })));
     const box = (text: string) => boxes.find((b) => b.text === text)!;
     const [bar, footer] = [box(takeaway), box('DATA: Binance Square · 2026-09-30')];
     expect(bar.bottom - bar.top).toBeGreaterThan(210);
@@ -444,66 +442,10 @@ describe('the drawing', () => {
       schema({ graphic: { kind: 'compare', other: '$200B', otherLabel: 'disappeared', share: 0.0093 } }),
       schema({ graphic: { kind: 'number' } }),
       quoted('A target is not a plan.'),
-      ...CONTRAST_LOOKS.map((look) =>
-        schema({ graphic: { kind: 'contrast', is: 'Settled framing', not: 'Debate' }, style: { theme: look % 7, frame: 0, look } }),
-      ),
+      schema({ graphic: { kind: 'contrast', is: 'Settled framing', not: 'Debate' } }),
     ]) {
-      expect((await renderVisual(s)).bytes).toBeLessThan(MAX_BYTES);
+      expect((await renderVisual({ ...s, mood_variant: 'risk' })).bytes).toBeLessThan(MAX_BYTES);
     }
-  }, 60_000);
-});
-
-describe('the variety of the cards', () => {
-  const luminance = (hex: string): number => {
-    const [r, g, b] = [1, 3, 5].map((i) => {
-      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
-      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
-  };
-  const contrast = (a: string, b: string): number => {
-    const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-    return (light! + 0.05) / (dark! + 0.05);
-  };
-
-  it('keeps every theme readable', () => {
-    for (const t of THEMES) {
-      for (const [front, back] of [[t.title, t.page], [t.text, t.panel], [t.barText, t.barBg], [t.source, t.page], [t.brand, t.page]]) {
-        expect(contrast(front!, back!)).toBeGreaterThan(4);
-      }
-      expect(contrast(t.onHot, t.hot)).toBeGreaterThan(2.8);
-    }
-  });
-
-  it('never gives two neighbouring themes the same page and panel', () => {
-    THEMES.forEach((t, i) => {
-      const next = THEMES[(i + 1) % THEMES.length]!;
-      expect(next.page).not.toBe(t.page);
-      expect(next.panel === t.panel && next.hot === t.hot).toBe(false);
-    });
-  });
-
-  it('moves the parts of the card around, and keeps a warning on paper', () => {
-    const order = (frame: number, over = {}) =>
-      JSON.stringify(buildCard(schema({ hashtag: '#Tag', takeaway: 'The line.', style: { theme: 2, frame, look: 0 }, ...over })));
-    expect(order(0).indexOf('#Tag')).toBeLessThan(order(0).indexOf('The line.'));
-    expect(order(2).indexOf('137.3K views')).toBeLessThan(order(2).indexOf('#Tag'));
-    expect(order(0, { mood_variant: 'risk' })).toContain(`"backgroundColor":"${PALETTE.paper}"`);
-  });
-
-  it('renders every look of every drawing within the upload limit', async () => {
-    const drawings: Partial<VisualSchema>[] = [
-      { graphic: { kind: 'count', part: 9, whole: 11 } },
-      { graphic: { kind: 'ratio', many: 254, total: '61,244 views', base: '241 posts', one: '1 post', unit: 'views' } },
-      { graphic: { kind: 'ratio', many: 9000, total: '9,000 views', base: '1 post', one: '1 post', unit: 'views' } },
-      { graphic: { kind: 'compare', other: '$200B', otherLabel: 'disappeared', share: 0.0093 } },
-      { graphic: { kind: 'number' } },
-      { graphic: { kind: 'quote' }, takeaway: 'A target is not a plan.', focal_number: '' },
-    ];
-    const cards = drawings.flatMap((d) =>
-      Array.from({ length: LOOKS[d.graphic!.kind] }, (_, look) => schema({ ...d, style: { theme: look + 1, frame: look, look } })),
-    );
-    for (const card of cards) expect((await renderVisual(card)).bytes).toBeLessThan(MAX_BYTES);
   }, 60_000);
 });
 

@@ -1,10 +1,10 @@
 import path from 'node:path';
 import type Database from 'better-sqlite3';
-import { cardSubject, type CardGraphic, type CardStyle, type VisualSchema } from '../compose/data-gate.js';
+import { cardSubject, type CardStyle, type VisualSchema } from '../compose/data-gate.js';
 import { alignVisualToDraft } from '../compose/visual-alignment.js';
 import { attentionPlan, quotePlan, type CardPlan, type CardPlanner } from '../compose/card-plan.js';
-import { FRAMES, LOOKS } from './layout.js';
-import { THEMES } from './palette.js';
+import { lookAfter } from './poster.js';
+import { SCHEMES } from './schemes.js';
 import { renderToFile, type RenderResult } from './render.js';
 
 /**
@@ -119,20 +119,19 @@ function recentKinds(db: Database.Database, draftId: number): string[] {
   return rows.map((r) => (JSON.parse(r.schema_json) as Partial<VisualSchema>).graphic?.kind ?? 'number');
 }
 
-function nextStyle(db: Database.Database, kind: CardGraphic['kind']): CardStyle {
+function nextStyle(db: Database.Database, schema: VisualSchema): CardStyle {
+  const kind = schema.graphic?.kind ?? 'number';
   const last = (where: string, ...args: string[]): Partial<CardStyle> | undefined => {
     const r = db
       .prepare(`SELECT json_extract(schema_json, '$.style') AS style FROM visuals ${where} ORDER BY id DESC LIMIT 1`)
       .get(...args) as { style: string | null } | undefined;
     return r && (JSON.parse(r.style ?? '{}') as Partial<CardStyle>);
   };
-  const after = (used: number | undefined, size: number): number => ((used ?? 0) + 1) % size;
   const card = last('');
   const sameKind = last(`WHERE COALESCE(json_extract(schema_json, '$.graphic.kind'), 'number') = ?`, kind);
   return {
-    theme: card ? after(card.theme, THEMES.length) : 0,
-    frame: card ? after(card.frame, FRAMES.length) : 0,
-    look: sameKind ? after(sameKind.look, LOOKS[kind]) : 0,
+    theme: card ? ((card.theme ?? 0) + 1) % SCHEMES.length : 0,
+    look: lookAfter(schema, sameKind?.look),
   };
 }
 
@@ -199,7 +198,6 @@ export async function renderDraftVisual(
     }
   }
   const { changed } = drawn;
-  const schema = { ...drawn.schema, style: nextStyle(db, drawn.schema.graphic?.kind ?? 'number') };
 
   // One file per card, so a new visual never overwrites the one already on
   // the owner's phone and a rewrite never overwrites the draft it replaces.
@@ -215,9 +213,12 @@ export async function renderDraftVisual(
   // "No image, no post": a card that cannot be drawn (over a length cap, over
   // the upload size) is a refusal like any other, so the caller withdraws the
   // draft instead of leaving it pending with no card.
+  let schema: VisualSchema;
   let rendered: RenderResult;
   try {
-    rendered = await (input.render ?? renderToFile)(schema as VisualSchema, pngPath);
+    const planned = drawn.schema as VisualSchema;
+    schema = { ...planned, style: nextStyle(db, planned) };
+    rendered = await (input.render ?? renderToFile)(schema, pngPath);
   } catch (err) {
     return { ok: false, reason: `the card could not be drawn: ${err instanceof Error ? err.message : String(err)}` };
   }

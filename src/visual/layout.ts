@@ -1,4 +1,4 @@
-import { CANVAS, FOOTER_PADDING, MOOD_STYLES, PADDING, PALETTE, PAPER_THEME, THEMES, type Mood, type Theme } from './palette.js';
+import { CANVAS, FOOTER_PADDING, MOOD_STYLES, PADDING, PALETTE, PAPER_THEME, type Mood, type Theme } from './palette.js';
 import { contrastDrawing } from './contrast.js';
 import { el, PANEL, PANEL_WIDTH, shape, titleEm, type Node } from './nodes.js';
 import { CAPS, hashtagWords, type CardGraphic, type VisualSchema } from '../compose/data-gate.js';
@@ -72,14 +72,6 @@ export function assertCaps(schema: VisualSchema): void {
   }
 }
 
-export const LOOKS: Record<CardGraphic['kind'], number> = { contrast: 8, count: 3, ratio: 3, quote: 3, number: 3, compare: 2 };
-
-export const FRAMES = [
-  ['headline', 'panel', 'bar'],
-  ['headline', 'bar', 'panel'],
-  ['panel', 'headline', 'bar'],
-] as const;
-
 /** Images the layout draws, already loaded: the layout itself reads no files. */
 export interface CardAssets {
   /** The lens icon as a data URL. */
@@ -101,9 +93,7 @@ const FOOTER_HEIGHT = 28;
 const FOCAL_MAX_SIZE = { drawn: 250, alone: 340 } as const;
 const COMPARE_TEXT = { caption: 270, focal: 160, gap: 24 } as const;
 const QUOTE = { max: 104, min: 40, lineHeight: 1.12, glyphEm: 0.66, drawing: 260 } as const;
-const TAG = { pad: 28, tilt: -3 } as const;
 const STAMP_HEIGHT = 50;
-const SMALLEST_AREA_UNIT = 8;
 const DRAWING_HEIGHT = { min: 150, max: 330 } as const;
 const DOT_BUDGET = 256;
 const DOT_STEPS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000];
@@ -243,21 +233,7 @@ function attentionGraphic(schema: VisualSchema): CardGraphic | null {
   return { kind: 'ratio', many, total: `${views} views`, base: `${posts} posts`, one: '1 post', unit: 'views' };
 }
 
-function areaOf(many: number, height: number, theme: Theme): Node | null {
-  const unit = Math.sqrt((PANEL_WIDTH * height) / many);
-  if (unit < SMALLEST_AREA_UNIT) return null;
-  return el('div', {
-    style: { display: 'flex', position: 'relative', width: PANEL_WIDTH, height },
-    children: [
-      shape(PANEL_WIDTH, theme.text, theme, false, height),
-      el('div', {
-        style: { position: 'absolute', right: 0, bottom: 0, width: unit, height: unit, backgroundColor: theme.hot },
-      }),
-    ],
-  });
-}
-
-function drawing(schema: VisualSchema, theme: Theme, look: number, height: number, icon: string | undefined): Node[] {
+function drawing(schema: VisualSchema, theme: Theme, height: number, icon: string | undefined): Node[] {
   const { hot, text } = theme;
   const note = (words: string): Node => detail(words, text);
   const attention = schema.graphic?.kind === 'quote' && !icon ? attentionGraphic(schema) : null;
@@ -266,14 +242,11 @@ function drawing(schema: VisualSchema, theme: Theme, look: number, height: numbe
     case 'ratio': {
       const step = DOT_STEPS.find((s) => graphic.many / s <= DOT_BUDGET) ?? DOT_STEPS[DOT_STEPS.length - 1]!;
       const dots = Math.min(DOT_BUDGET, Math.round(graphic.many / step));
-      const area = look === 2 ? areaOf(graphic.many, height, theme) : null;
-      const round = look !== 1 && !area;
-      const legend = step > 1 && !area ? [note(`1 ${round ? 'dot' : 'square'} = ${step} ${graphic.unit}`)] : [];
+      const legend = step > 1 ? [note(`1 dot = ${step} ${graphic.unit}`)] : [];
       return [
-        area ??
-          shapeGrid([...Array<string>(dots).fill(text), hot], largestCell(dots + 1, height, 64), 0.73, round, theme),
+        shapeGrid([...Array<string>(dots).fill(text), hot], largestCell(dots + 1, height, 64), 0.73, true, theme),
         row(
-          [note(`${graphic.total} / ${graphic.base}`), ...legend, row([shape(19, hot, theme, round), note(graphic.one)])],
+          [note(`${graphic.total} / ${graphic.base}`), ...legend, row([shape(19, hot, theme, true), note(graphic.one)])],
           { justifyContent: 'space-between' },
         ),
       ];
@@ -281,22 +254,17 @@ function drawing(schema: VisualSchema, theme: Theme, look: number, height: numbe
     case 'count': {
       const { part, whole } = graphic;
       const colors = [...Array<string>(part).fill(hot), ...Array<string>(whole - part).fill(text)];
-      if (look === 2) {
-        const slot = PANEL_WIDTH / whole;
-        return [row(colors.map((c) => shape(slot * 0.72, c, theme, false, height)), { justifyContent: 'space-between', gap: 0 })];
-      }
       const { columns, cell } = evenColumns(whole, height, 140);
-      return [shapeGrid(colors, cell, 0.85, look === 1, theme, columns * cell)];
+      return [shapeGrid(colors, cell, 0.85, false, theme, columns * cell)];
     }
     case 'contrast':
-      return contrastDrawing(graphic, look, theme, height);
+      return contrastDrawing(graphic, theme);
     case 'compare': {
       const smallerShare = Math.min(graphic.share, 1 / graphic.share);
       const room = PANEL_WIDTH - COMPARE_TEXT.caption - COMPARE_TEXT.focal - 3 * COMPARE_TEXT.gap;
       const larger = Math.min(height, room / (1 + Math.sqrt(smallerShare)));
       const focalSide = larger * Math.sqrt(Math.min(1, graphic.share));
       const otherSide = larger * Math.sqrt(Math.min(1, 1 / graphic.share));
-      const round = look === 1;
       const caption = (value: string, words: string): Node =>
         el('div', {
           style: { display: 'flex', flexDirection: 'column', width: COMPARE_TEXT.caption, gap: 4 },
@@ -311,8 +279,8 @@ function drawing(schema: VisualSchema, theme: Theme, look: number, height: numbe
       return [
         row(
           [
-            row([shape(otherSide, text, theme, round), caption(graphic.other, graphic.otherLabel)]),
-            row([shape(focalSide, hot, theme, round), note(schema.focal_number)]),
+            row([shape(otherSide, text, theme), caption(graphic.other, graphic.otherLabel)]),
+            row([shape(focalSide, hot, theme), note(schema.focal_number)]),
           ],
           { alignItems: 'flex-end', justifyContent: 'space-between', gap: COMPARE_TEXT.gap },
         ),
@@ -339,13 +307,7 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
   assertCaps(schema);
   const mood = MOOD_STYLES[schema.mood_variant as Mood] ?? MOOD_STYLES.neutral;
   const kind = schema.graphic?.kind ?? 'number';
-  const style = schema.style ?? { theme: 0, frame: 0, look: 0 };
-  const theme: Theme =
-    schema.mood_variant === 'risk'
-      ? { ...PAPER_THEME, hot: mood.focal }
-      : (THEMES[style.theme % THEMES.length] ?? PAPER_THEME);
-  const look = style.look % LOOKS[kind];
-  const onTag = kind === 'number' && look > 0;
+  const theme: Theme = schema.mood_variant === 'risk' ? { ...PAPER_THEME, hot: mood.focal } : PAPER_THEME;
   const headlineText = [schema.headline_1, schema.headline_2].filter(Boolean).join(' ');
   const titleLines = schema.hashtag ? hashtagLines(schema.hashtag) : [];
   const headlineLines = titleLines.length || lines(headlineText, HEADLINE.charsPerLine);
@@ -356,7 +318,7 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
   const quoteRoom = quoteHeight(headlineLines);
   const size = quote
     ? quoteSize(quote, quoteRoom)
-    : focalSize(schema.focal_number, alone ? FOCAL_MAX_SIZE.alone : FOCAL_MAX_SIZE.drawn, PANEL_WIDTH - (onTag ? 4 * TAG.pad : 0));
+    : focalSize(schema.focal_number, alone ? FOCAL_MAX_SIZE.alone : FOCAL_MAX_SIZE.drawn);
 
   const headline = el('div', {
     style: {
@@ -395,11 +357,9 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
       fontFamily: 'Display',
       fontSize: size,
       fontWeight: 900,
-      color: quote ? theme.text : !onTag ? theme.hot : look === 1 ? theme.onHot : theme.panel,
+      color: quote ? theme.text : theme.hot,
       lineHeight: quote ? QUOTE.lineHeight : 1,
       letterSpacing: quote ? -1 : -4,
-      ...(onTag ? { padding: `${TAG.pad / 2}px ${TAG.pad}px`, backgroundColor: look === 1 ? theme.hot : theme.text } : {}),
-      ...(onTag && look === 2 ? { alignSelf: 'flex-start', transform: `rotate(${TAG.tilt}deg)`, marginBottom: TAG.pad } : {}),
     },
     children: quote || schema.focal_number,
   });
@@ -451,7 +411,7 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
       ...(heading.length > 0
         ? [el('div', { style: { display: 'flex', flexDirection: 'column', gap: LABEL.gap }, children: heading })]
         : []),
-      ...drawing(schema, theme, look, height, assets.icon),
+      ...drawing(schema, theme, height, assets.icon),
     ],
   });
 
@@ -509,8 +469,6 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
     },
   });
 
-  const parts = { headline: [headline], panel: [panel], bar: barText ? [bar] : [] };
-
   return el('div', {
     style: {
       width: CANVAS.width,
@@ -524,7 +482,9 @@ export function buildCard(schema: VisualSchema, assets: CardAssets = {}): Node {
     },
     children: [
       ...(assets.texture ? [texture] : []),
-      ...(FRAMES[style.frame % FRAMES.length] ?? FRAMES[0]).flatMap((part) => parts[part]),
+      headline,
+      panel,
+      ...(barText ? [bar] : []),
       footer,
     ],
   });

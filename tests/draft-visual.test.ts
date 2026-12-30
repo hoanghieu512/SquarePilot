@@ -71,8 +71,8 @@ describe('the card of a draft', () => {
     const next = seedDraft(db, { body: BODY });
     await renderDraftVisual(db, { ...input(), draftId: next, plan });
     expect(drawn.map((s) => s.style)).toEqual([
-      { theme: 0, frame: 0, look: 0 },
-      { theme: 1, frame: 1, look: 1 },
+      { theme: 0, look: 'split' },
+      { theme: 1, look: 'fading' },
     ]);
     expect(plan).toHaveBeenLastCalledWith(expect.objectContaining({ recentKinds: ['contrast'] }));
 

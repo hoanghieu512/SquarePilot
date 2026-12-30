@@ -17,8 +17,7 @@ export type CardGraphic =
 
 export interface CardStyle {
   theme: number;
-  frame: number;
-  look: number;
+  look: string;
 }
 
 /** Mirrors §7 of visual-guidelines-retro-vintage.md. Field names match the file. */

@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import satori from 'satori';
 import { Resvg } from '@resvg/resvg-js';
-import { buildCard } from './layout.js';
+import { assertCaps, buildCard } from './layout.js';
+import { posterSvg } from './poster.js';
 import { CANVAS } from './palette.js';
 import { loadFonts } from './fonts.js';
 import type { VisualSchema } from '../compose/data-gate.js';
@@ -42,6 +43,15 @@ export function loadIcon(file: string | undefined): string | undefined {
   return `data:${mime};base64,${fs.readFileSync(file).toString('base64')}`;
 }
 
+function warningSvg(schema: VisualSchema): Promise<string> {
+  const assets = { icon: loadIcon(schema.icon), texture: loadIcon(schema.texture) };
+  return satori(buildCard(schema, assets) as never, {
+    width: CANVAS.width,
+    height: CANVAS.height,
+    fonts: loadFonts(),
+  });
+}
+
 /**
  * Schema to PNG, with no model in the loop.
  *
@@ -52,12 +62,8 @@ export function loadIcon(file: string | undefined): string | undefined {
  * made once and kept in the vault: lens icons and the paper texture.
  */
 export async function renderVisual(schema: VisualSchema): Promise<RenderResult> {
-  const assets = { icon: loadIcon(schema.icon), texture: loadIcon(schema.texture) };
-  const svg = await satori(buildCard(schema, assets) as never, {
-    width: CANVAS.width,
-    height: CANVAS.height,
-    fonts: loadFonts(),
-  });
+  assertCaps(schema);
+  const svg = schema.mood_variant === 'risk' ? await warningSvg(schema) : posterSvg(schema);
 
   const png = new Resvg(svg, {
     fitTo: { mode: 'width', value: CANVAS.width },

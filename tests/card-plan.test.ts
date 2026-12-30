@@ -353,9 +353,14 @@ describe('verifyPlan', () => {
 
   it.each([
     ['numbers of different units', { other: '12%', other_label: 'volume rose' }],
-    ['numbers too close to draw apart', { focal: '12%', label: 'volume', other: '13%', other_label: 'volume' }],
+    ['a number with itself', { focal: '12%', label: 'volume', other: '12%', other_label: 'volume' }],
   ])('refuses a comparison of %s', (_name, over) => {
     expect(verifyPlan({ ...compare, ...over }, COMPARE_BODY, opts).ok).toBe(false);
+  });
+
+  it('accepts two numbers that barely differ, since columns show it', () => {
+    const close = { ...compare, focal: '12%', label: 'volume', other: '13%', other_label: 'volume' };
+    expect(verifyPlan(close, COMPARE_BODY, opts)).toMatchObject({ ok: true, plan: { graphic: { kind: 'compare', other: '13%' } } });
   });
 
   it('refuses a bare year as the big number', () => {

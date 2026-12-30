@@ -2,6 +2,7 @@ import type { LlmClient } from '../llm/client.js';
 import { PLAN_BUDGET } from '../llm/budgets.js';
 import { compactFigure } from '../utils/numbers.js';
 import { createLogger } from '../utils/logger.js';
+import { oneOf } from '../utils/nouns.js';
 import { CAPS, type CardGraphic } from './data-gate.js';
 import { extractFigures, isSupported, type Figure } from './fact-figures.js';
 
@@ -13,7 +14,6 @@ const MIN_DRAWN_RATIO = 3;
 const MAX_COUNTED = 40;
 const SHORTEST_QUOTE = 20;
 const SHORT_QUOTE = 48;
-const CLOSEST_SHARE = 1 / 1.5;
 const SMALLEST_SHARE = 1 / 1000;
 
 export interface CardPlan {
@@ -85,17 +85,6 @@ function wordsOf(text: string): string[] {
 }
 
 const singular = (word: string): string => word.replace(/s$/, '');
-
-const IRREGULAR_NOUNS: Record<string, string> = { people: 'person', series: 'series', movies: 'movie' };
-
-function oneOf(noun: string): string {
-  const irregular = IRREGULAR_NOUNS[noun.toLowerCase()];
-  if (irregular) return irregular;
-  return noun
-    .replace(/ies$/i, 'y')
-    .replace(/(ss|sh|ch|x|z)es$/i, '$1')
-    .replace(/(?<!s)s$/i, '');
-}
 
 const UNDRAWABLE = /\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\u200D|\uFE0F|\u20E3/gu;
 
@@ -239,7 +228,7 @@ function compareGraphic(raw: Fields, focal: Figure, ctx: Context): CardGraphic |
   if (problem) return problem;
   const share = Math.abs(focal.value) / Math.abs(other.value);
   const smaller = Math.min(share, 1 / share);
-  if (!(smaller <= CLOSEST_SHARE && smaller >= SMALLEST_SHARE)) return 'the two numbers cannot be drawn to one scale';
+  if (!(smaller < 1 && smaller >= SMALLEST_SHARE)) return 'the two numbers cannot be drawn to one scale';
   return { kind: 'compare', other: compactFigure(other.raw), otherLabel: drawable(raw.other_label as string), share };
 }
 
@@ -509,16 +498,18 @@ on to argue about something else.
 Kinds of drawing, use the first that truly fits the main point:
 - "contrast": the author says it is one thing and not another ("I'd call this a
   markdown, I wouldn't call it an exit"). Two short terms, the second one
-  struck through. Many posts turn on such a line, so look for it first. The two
+  giving way to the first. Many posts turn on such a line, so look for it first. The two
   terms must tell a stranger what the author thinks of the subject.
-- "compare": the point is how far apart two amounts of the same unit are
-  ($ against $, or % against %). Not for a price moving between two levels.
+- "compare": the point is how far apart two amounts of the same unit are, or
+  how little they differ ($ against $, or % against %, as in "3.4% in November
+  against 3.3% in October"). Drawn as two columns to one scale. Not for a price
+  moving between two levels.
 - "ratio": the post divides one total by another ("254 views per post"), or
   sets one total against another ("31,707 views on just 53 posts"), and argues
   from it. The focal number is the result, or one of the two totals. Drawn as
-  dots.
+  one word per unit.
 - "count": the post says some number out of a small total did something
-  ("7 of 9 banks"). Drawn as squares.
+  ("7 of 9 banks"). Drawn as one line per item.
 - "number": none of the above. The number stands alone.
 - "quote": the last resort, only when no count is listed and no number is worth
   a card. One sentence of at most ${SHORT_QUOTE} characters becomes the picture.
