@@ -16,7 +16,26 @@ export interface SelectorInput {
   topPosts?: HashtagPost[];
   /** Evidence gathered for a lens, keyed by lens id. Empty means none found. */
   lensEvidence?: Record<string, string[]>;
+  consensusUsedRecently?: boolean;
   now?: Date;
+}
+
+export const CONSENSUS_WINDOW_POSTS = 5;
+
+export function consensusUsedRecently(db: Database.Database): boolean {
+  const recent = db
+    .prepare(
+      `SELECT s.outcome AS outcome, s.source_ref AS ref
+         FROM selections s
+        WHERE EXISTS (
+          SELECT 1 FROM drafts d JOIN visuals v ON v.draft_id = d.id
+           WHERE d.selection_id = s.id AND v.offered_at IS NOT NULL
+        )
+        ORDER BY s.id DESC
+        LIMIT ?`,
+    )
+    .all(CONSENSUS_WINDOW_POSTS - 1) as { outcome: string; ref: string | null }[];
+  return recent.some((r) => r.outcome === 'tension' && r.ref === 'consensus');
 }
 
 /**
@@ -132,7 +151,17 @@ export function selectPerspective(input: SelectorInput): SelectionResult {
     rejected.push({ rung: 'tension', candidate: r.claim.slice(0, 60), reason: r.reason });
   }
 
-  const relevant = tensions.accepted.filter(
+  const fresh = tensions.accepted.filter((t) => {
+    if (t.kind !== 'consensus' || !input.consensusUsedRecently) return true;
+    rejected.push({
+      rung: 'tension',
+      candidate: t.claim.slice(0, 60),
+      reason: `shared words already used in the last ${CONSENSUS_WINDOW_POSTS - 1} posts offered`,
+    });
+    return false;
+  });
+
+  const relevant = fresh.filter(
     (t) => t.claim.includes(input.trend.hashtag) || t.kind === 'consensus',
   );
   const chosen: Tension | undefined = relevant[0];
@@ -150,11 +179,11 @@ export function selectPerspective(input: SelectorInput): SelectionResult {
     };
   }
 
-  if (tensions.accepted.length > 0) {
+  if (fresh.length > 0) {
     rejected.push({
       rung: 'tension',
       candidate: 'other trends',
-      reason: `${tensions.accepted.length} tension(s) found, none about ${input.trend.hashtag}`,
+      reason: `${fresh.length} tension(s) found, none about ${input.trend.hashtag}`,
     });
   }
 

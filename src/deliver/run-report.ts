@@ -36,7 +36,10 @@ export function explainStop(rejected: Rejection[]): string {
     else if (lenses.some((r) => /does not cover/.test(r.reason))) parts.push('other lenses do not cover it');
   }
 
-  if (rejected.some((r) => r.rung === 'tension')) parts.push('no tension about it');
+  const tensions = rejected.filter((r) => r.rung === 'tension');
+  if (tensions.some((r) => /^shared words already used/.test(r.reason))) {
+    parts.push('only shared words, used recently');
+  } else if (tensions.length > 0) parts.push('no tension about it');
   return parts.join(', ') || 'nothing to write from';
 }
 

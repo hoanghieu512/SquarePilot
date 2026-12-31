@@ -6,7 +6,7 @@ import { collectTrends, type EligibleTrend } from './collect/trend-collector.js'
 import { readHashtagPosts, type HashtagPost } from './collect/hashtag-reader.js';
 import { readAngles, syncAngles } from './perspective/angle-store.js';
 import { readLenses, syncLenses } from './perspective/lens-store.js';
-import { recordSelection, selectPerspective } from './perspective/selector.js';
+import { consensusUsedRecently, recordSelection, selectPerspective } from './perspective/selector.js';
 import { gatherAll } from './perspective/evidence.js';
 import type { SelectionResult } from './perspective/types.js';
 import { recentModes, selectMode, type ModeChoice } from './compose/modes.js';
@@ -180,6 +180,8 @@ export async function runUpToDraft(
   const collected = await collectTrends(db, { headed: options.headed });
   const trends = { all: collected.all.length, eligible: collected.eligible.length, rejected: collected.rejected };
   const recent = recentModes(db);
+  const consensusBlocked = consensusUsedRecently(db);
+  if (consensusBlocked) logger.info('Shared-word posts are off this run: one was offered recently');
 
   const candidates: Candidate[] = [];
   let chosen: Candidate | null = null;
@@ -206,6 +208,7 @@ export async function runUpToDraft(
       lenses,
       topPosts,
       lensEvidence,
+      consensusUsedRecently: consensusBlocked,
     });
 
     // The data gate only matters once there is something to say.
