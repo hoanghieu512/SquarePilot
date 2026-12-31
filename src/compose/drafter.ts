@@ -3,6 +3,7 @@ import type { HashtagPost } from '../collect/hashtag-reader.js';
 import type { Perspective } from '../perspective/types.js';
 import type { ModeSpec } from './modes.js';
 import { constraintsAsInstructions } from './modes.js';
+import type { ShapePlan } from './shape-plan.js';
 import type { VoiceAssets } from './prompt-assets.js';
 import { anchorInstructions, type AnchorAssignment } from './anchor.js';
 import { DISCLAIMER, TARGET_NFC } from './text-validation.js';
@@ -17,6 +18,7 @@ export interface DraftRequest {
   assets: VoiceAssets;
   /** Decided by the pipeline before drafting; see `resolveAnchor`. */
   anchor: AnchorAssignment;
+  shape?: ShapePlan;
   /** Feedback from a failed gate, fed back on a rewrite. */
   corrections?: string[];
 }
@@ -79,7 +81,7 @@ export function buildPrompt(req: DraftRequest): string {
 
   parts.push(anchorInstructions(req.anchor));
 
-  parts.push('### Form\n\n' + constraintsAsInstructions(mode).map((c) => `- ${c}`).join('\n'));
+  parts.push('### Form\n\n' + constraintsAsInstructions(mode, req.shape).map((c) => `- ${c}`).join('\n'));
 
   parts.push(cashtagInstructions(trend.hashtag));
 

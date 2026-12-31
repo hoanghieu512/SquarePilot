@@ -8,7 +8,8 @@ import { extractFigures, isSupported, type Figure } from './fact-figures.js';
 
 const logger = createLogger('card-plan');
 
-const MAX_ASKS = 2;
+const MAX_ASKS = 5;
+const MAX_INVALID = 3;
 const MAX_CONTRAST_WORDS = 3;
 const MIN_DRAWN_RATIO = 3;
 const MAX_COUNTED = 40;
@@ -28,6 +29,7 @@ export interface CardPlan {
 export interface PlanOptions {
   currentYear: number;
   excludeFocal?: string[];
+  allowQuote?: boolean;
 }
 
 export type PlanResult = { ok: true; plan: CardPlan } | { ok: false; reason: string };
@@ -139,9 +141,18 @@ function sentencesWith(figure: string, sentences: PostSentence[]): string[] {
 
 const QUOTED_TERM = /["“][^"”]+["”]/g;
 
+const LIST_ITEM = /^[-*•]\s/;
+
+function listIntro(sentences: PostSentence[], at: number): string | null {
+  if (!LIST_ITEM.test(sentences[at]!.text)) return null;
+  const before = sentences.slice(0, at).reverse().find((s) => !LIST_ITEM.test(s.text));
+  return before?.text.endsWith(':') ? before.text : null;
+}
+
 function withLeadIn(near: string[], sentences: PostSentence[]): string[] {
+  const intros = sentences.flatMap((s, i) => (near.includes(s.text) ? (listIntro(sentences, i) ?? []) : []));
   return sentences.flatMap((s, i) => {
-    if (near.includes(s.text)) return [s.text];
+    if (near.includes(s.text) || intros.includes(s.text)) return [s.text];
     const next = sentences[i + 1];
     if (next?.paragraph !== s.paragraph || !near.includes(next.text)) return [];
     return [next.text.match(QUOTED_TERM) ? s.text.replace(QUOTED_TERM, ' ') : s.text];
@@ -428,7 +439,7 @@ function quoteResult(picked: unknown, sentences: PostSentence[], opts: PlanOptio
   const hasShortOne = sentences.some(
     (s) => isQuotable(s.text) && s.text.length <= SHORT_QUOTE && !opts.excludeFocal?.includes(drawable(s.text)),
   );
-  if (quote.text.length > SHORT_QUOTE && hasShortOne) {
+  if (quote.text.length > SHORT_QUOTE && hasShortOne && !opts.allowQuote) {
     return { ok: false, reason: `a quote is at most ${SHORT_QUOTE} characters, that one is ${quote.text.length}` };
   }
   if (opts.excludeFocal?.includes(quote.text)) return { ok: false, reason: 'that sentence was already on a card for this post' };
@@ -452,7 +463,7 @@ export function verifyPlan(raw: unknown, body: string, opts: PlanOptions): PlanR
   if ((raw as Fields | null)?.kind === 'quote') {
     const attention = attentionPlan(body, opts);
     const toDraw = [...drawableCounts(body, opts), ...(attention ? [`${attention.focal} ${attention.label}`] : [])];
-    if (toDraw.length > 0) return { ok: false, reason: `the post has something to draw: ${toDraw.join(', ')}` };
+    if (toDraw.length > 0 && !opts.allowQuote) return { ok: false, reason: `the post has something to draw: ${toDraw.join(', ')}` };
     return quoteResult((raw as Fields).takeaway, postSentences(body), opts);
   }
   const result = verifyFocal(raw, body, opts);
@@ -499,7 +510,8 @@ Kinds of drawing, use the first that truly fits the main point:
 - "contrast": the author says it is one thing and not another ("I'd call this a
   markdown, I wouldn't call it an exit"). Two short terms, the second one
   giving way to the first. Many posts turn on such a line, so look for it first. The two
-  terms must tell a stranger what the author thinks of the subject.
+  terms must tell a stranger what the author thinks of the subject. "Warning"
+  against "extra proof" fails: nobody can tell what is a warning about what.
 - "compare": the point is how far apart two amounts of the same unit are, or
   how little they differ ($ against $, or % against %, as in "3.4% in November
   against 3.3% in October"). Drawn as two columns to one scale. Not for a price
@@ -539,7 +551,8 @@ Rules:
   Do not repeat the number.
 - takeaway: the numbers of one to three sentences that follow each other in
   one paragraph, at most ${CAPS.takeaway} characters together. Choose the author's sharpest
-  conclusion, one that makes sense on its own beside the big number. Not a
+  conclusion, one that makes sense on its own and explains the picture: beside
+  a contrast it says what the two terms are about. Not a
   question, and not a sentence that opens on "That", "It" or "This" with
   nothing before it, unless the picture makes clear what it means.`;
 
@@ -580,12 +593,142 @@ function parsePlan(text: string): unknown {
   }
 }
 
+function pictureInWords({ graphic, focal, label }: CardPlan): string {
+  switch (graphic.kind) {
+    case 'contrast':
+      return `Very large: "${graphic.is}". Fading away beside it: "${graphic.not}".`;
+    case 'compare':
+      return `Two columns to one scale: "${focal}" (${label}) and "${graphic.other}" (${graphic.otherLabel}).`;
+    case 'ratio':
+      return `Very large: "${focal}", under it "${label}", and one small "${graphic.unit}" drawn for each.`;
+    case 'quote':
+      return 'No drawing, only the line below in very large type.';
+    default:
+      return `Very large: "${focal}", under it "${label}".`;
+  }
+}
+
+const COLD_READER_SYSTEM = `You are scrolling a phone and see a picture card. You know the news behind the
+hashtag, but you have not read the post the card belongs to, and you will not.
+
+Say what the author claims, using only what is on the card. Do not fill gaps:
+if you have to guess what a large word refers to, the card is not clear.
+
+The card is clear when one plain sentence says what the author claims and about
+what, and the large words, the label and the line are about the same thing and
+explain each other. It is not clear when the large words and the line are about
+different things, when a label is a broken phrase or leaves open what the
+number counts, or when a word like "it" has nothing to point to.
+A card may leave out reasons and detail. Do not judge taste, tone or whether
+the claim is right.
+
+Reply with one JSON object and nothing else:
+{"understood": "the author's claim in one sentence", "clear": true}
+{"understood": "...", "clear": false, "problem": "what is unclear, in under 25 words"}`;
+
+const SAME_POINT_SYSTEM = `Someone saw only the picture card of a post and wrote down what they think the
+author claims. Compare that with the post.
+
+It matches when the post really argues it, even if it is only one of the post's
+arguments or leaves out reasons. It does not match when the post claims
+something else, when the reader took it to be about the wrong thing (the news
+itself instead of the posts about it, for example), or when it is a passing
+remark or background figure the argument does not rest on.
+
+Reply with one JSON object and nothing else:
+{"clear": true}
+{"clear": false, "problem": "how the reader was misled, in under 25 words"}`;
+
+function problemIn(verdict: { clear?: unknown; problem?: unknown } | null): string | null {
+  if (verdict?.clear !== false) return null;
+  return typeof verdict.problem === 'string' && verdict.problem.trim() ? verdict.problem.trim() : 'its point is unclear';
+}
+
+async function problemForStranger(llm: LlmClient, plan: CardPlan, input: CardPlanInput): Promise<string | null> {
+  const hashtag = input.body.match(/^#\S+/)?.[0] ?? '(none)';
+  const ask = async (system: string, user: string[]) => {
+    const { text } = await llm.complete({
+      purpose: 'card-check',
+      ...PLAN_BUDGET,
+      tier: 'free',
+      draftId: input.draftId,
+      temperature: 0,
+      system,
+      user: user.join('\n'),
+    });
+    return parsePlan(text) as { understood?: unknown; clear?: unknown; problem?: unknown } | null;
+  };
+  try {
+    const read = await ask(COLD_READER_SYSTEM, [
+      `Small, at the top: ${hashtag}`,
+      pictureInWords(plan),
+      `Line: ${plan.takeaway ?? '(none)'}`,
+    ]);
+    const problem = problemIn(read);
+    if (problem || typeof read?.understood !== 'string') return problem;
+    return problemIn(
+      await ask(SAME_POINT_SYSTEM, [
+        `What the reader understood: ${read.understood}`,
+        '',
+        '## Post',
+        postSentences(input.body).map((s) => s.text).join(' '),
+      ]),
+    );
+  } catch (err) {
+    logger.warn('Card not checked', { reason: err instanceof Error ? err.message : String(err) });
+    return null;
+  }
+}
+
+const unclearRefusal = (problem: string): string =>
+  `a stranger who saw only the card did not get the point: ${problem.replace(/[.\s]+$/, '')}. Pick other terms, another ` +
+  'number or another line. If no drawing carries the point, send a "quote" whose sentence makes sense alone';
+
+const LINE_SYSTEM = `Pick the one sentence of a post that will fill its picture card, in very large
+type. People see the card without the post, so the sentence must make sense
+alone and say what the author thinks: the claim the post argues for, not a
+passing remark, a figure from the background or a line that needs the sentence
+before it. Among those that do, take the shortest.
+
+Reply with one JSON object and nothing else: {"sentence": 7}`;
+
+async function lineForCard(llm: LlmClient, input: CardPlanInput): Promise<CardPlan | null> {
+  const sentences = postSentences(input.body);
+  const options = sentences.flatMap((s, i) =>
+    isQuotable(s.text) && !LIST_ITEM.test(s.text) && drawable(s.text).length <= CAPS.takeaway ? [`${i + 1}. ${s.text}`] : [],
+  );
+  if (options.length === 0) return null;
+  try {
+    const { text } = await llm.complete({
+      purpose: 'card-plan',
+      ...PLAN_BUDGET,
+      tier: 'free',
+      draftId: input.draftId,
+      temperature: 0,
+      system: LINE_SYSTEM,
+      user: ['## Post', sentences.map((s) => s.text).join(' '), '', '## Sentences to pick from', ...options].join('\n'),
+    });
+    const picked = (parsePlan(text) as { sentence?: unknown } | null)?.sentence;
+    const quote = quoteResult([picked], sentences, { ...input, allowQuote: true });
+    return quote.ok && !(await problemForStranger(llm, quote.plan, input)) ? quote.plan : null;
+  } catch (err) {
+    logger.warn('No line for the card', { reason: err instanceof Error ? err.message : String(err) });
+    return null;
+  }
+}
+
+const drawingOf = ({ focal, label, takeaway, graphic }: CardPlan): string =>
+  JSON.stringify([focal, label, takeaway, graphic]);
+
 export function createCardPlanner(llm: LlmClient): CardPlanner {
   return async (input) => {
     let refusal: string | null = null;
     let raw: unknown = null;
-    let held: CardPlan | null = null;
-    for (let ask = 1; ask <= (held ? MAX_ASKS + 1 : MAX_ASKS); ask++) {
+    let invalid = 0;
+    let unclear: CardPlan | null = null;
+    let aboutFeed: CardPlan | null = null;
+    const seen = new Set<string>();
+    for (let ask = 1; ask <= MAX_ASKS && invalid < MAX_INVALID; ask++) {
       let text: string;
       try {
         const result = await llm.complete({
@@ -600,17 +743,29 @@ export function createCardPlanner(llm: LlmClient): CardPlanner {
         text = result.text;
       } catch (err) {
         logger.warn('No card plan', { reason: err instanceof Error ? err.message : String(err) });
-        return held;
+        return aboutFeed ?? unclear;
       }
       raw = parsePlan(text);
-      const verified = verifyPlan(raw, input.body, input);
-      if (verified.ok && !verified.plan.aboutFeed) return verified.plan;
-      if (verified.ok && held) return held;
-      if (verified.ok) held = verified.plan;
-      refusal = verified.ok ? ABOUT_FEED_REFUSAL : verified.reason;
+      const verified = verifyPlan(raw, input.body, { ...input, allowQuote: ask > 1 });
+      const trimmed = !verified.ok && ask > 1 ? planWithoutFullTakeaway(raw, input.body, input) : null;
+      const plan = verified.ok ? verified.plan : trimmed?.takeaway ? trimmed : null;
+      if (!plan) {
+        invalid++;
+        refusal = verified.ok ? null : verified.reason;
+      } else {
+        if (seen.has(drawingOf(plan))) return aboutFeed ?? plan;
+        seen.add(drawingOf(plan));
+        const problem = await problemForStranger(llm, plan, input);
+        if (!problem && (!plan.aboutFeed || aboutFeed)) return plan.aboutFeed ? aboutFeed : plan;
+        if (problem) unclear ??= plan;
+        else aboutFeed = plan;
+        refusal = problem ? unclearRefusal(problem) : ABOUT_FEED_REFUSAL;
+      }
       logger.warn(`Card plan ${ask} refused`, { reason: refusal });
     }
-    if (held) return held;
+    if (aboutFeed) return aboutFeed;
+    const line = await lineForCard(llm, input);
+    if (line ?? unclear) return line ?? unclear;
     const sound = planWithoutFullTakeaway(raw, input.body, input) ?? attentionPlan(input.body, input);
     if (sound) return sound;
     const quote = quoteResult((raw as Fields | null)?.takeaway, postSentences(input.body), input);

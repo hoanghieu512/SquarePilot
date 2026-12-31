@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { planInstructions, type ShapePlan } from './shape-plan.js';
 
 export const MODES = [
   'explain',
@@ -151,16 +152,20 @@ export function selectMode(recent: Mode[], available: readonly Mode[] = MODES): 
 }
 
 /** Turn constraints into instructions the drafter can follow literally. */
-export function constraintsAsInstructions(spec: ModeSpec): string[] {
+export function constraintsAsInstructions(spec: ModeSpec, shape?: ShapePlan): string[] {
   const c = spec.constraints;
   const [lo, hi] = c.takePosition;
   const where =
     hi <= 0.35 ? 'in the opening third' : lo >= 0.75 ? 'at the very end' : 'in the middle stretch';
   return [
     `Answer this question and only this one: ${spec.question}`,
-    `Write between ${c.paragraphs[0]} and ${c.paragraphs[1]} paragraphs.`,
+    ...(shape
+      ? planInstructions(shape)
+      : [
+          `Write between ${c.paragraphs[0]} and ${c.paragraphs[1]} paragraphs.`,
+          `At most ${c.maxQuestionParagraphs} paragraph${c.maxQuestionParagraphs === 1 ? '' : 's'} may contain a question.`,
+        ]),
     `Put your own judgement ${where} of the post.`,
-    `At most ${c.maxQuestionParagraphs} paragraph${c.maxQuestionParagraphs === 1 ? '' : 's'} may contain a question.`,
     `Open with ${c.opening}.`,
   ];
 }

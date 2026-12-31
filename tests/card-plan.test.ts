@@ -418,12 +418,24 @@ describe('attentionPlan', () => {
   });
 });
 
+describe('a list under its introduction', () => {
+  const body = ['#Tag', '', 'I read the 11 most-read posts here:', '', '- "judge" shows up in 11 of 11', '- "single" in 10 of 11'].join('\n');
+
+  it('labels an item with the words of the line that introduces the list', () => {
+    const plan = { kind: 'count', part: 10, whole: 11, label: 'most-read posts say "single"', takeaway: [1] };
+    expect(verifyPlan(plan, body, opts)).toMatchObject({ ok: true, plan: { focal: '10 of 11' } });
+  });
+});
+
 describe('createCardPlanner', () => {
   const good = JSON.stringify({ kind: 'number', focal: '254', label: 'views per post', takeaway: [4, 5] });
   const contrast = JSON.stringify({ kind: 'contrast', is: 'markdown', not: 'exit', takeaway: [3] });
   const count = JSON.stringify({ kind: 'count', part: 8, whole: 10, label: 'top posts say "capital"', takeaway: [3] });
+  type Call = { purpose: string; user: string; system: string };
   const planner = (complete: ReturnType<typeof vi.fn>) =>
-    createCardPlanner({ complete } as unknown as LlmClient);
+    createCardPlanner({
+      complete: async (call: Call) => (call.purpose === 'card-check' ? { text: '{"clear": true}' } : complete(call)),
+    } as unknown as LlmClient);
 
   it('asks once when the first answer holds', async () => {
     const complete = vi.fn(async () => ({ text: `Here:\n${contrast}` }));
@@ -446,10 +458,10 @@ describe('createCardPlanner', () => {
     expect((await planner(same)({ body: CONTRAST_BODY, currentYear: 2026, excludeFocal: [] }))?.focal).toBe('8 of 10');
     expect(same).toHaveBeenCalledTimes(2);
 
-    const texts = [count, '{}', '{}'];
-    const worse = vi.fn(async () => ({ text: texts.shift()! }));
+    const texts = [count];
+    const worse = vi.fn(async () => ({ text: texts.shift() ?? '{}' }));
     expect((await planner(worse)({ body: CONTRAST_BODY, currentYear: 2026, excludeFocal: [] }))?.focal).toBe('8 of 10');
-    expect(worse).toHaveBeenCalledTimes(3);
+    expect(worse).toHaveBeenCalledTimes(4);
   });
 
   it('keeps the count when the second call fails', async () => {
@@ -467,15 +479,64 @@ describe('createCardPlanner', () => {
     const complete = vi.fn(async () => ({ text: good.replace('254', '999') }));
     const plan = await planner(complete)({ body: RATIO_BODY, currentYear: 2026, excludeFocal: [] });
     expect(plan).toMatchObject({ focal: '254', graphic: { kind: 'ratio' } });
-    expect(complete).toHaveBeenCalledTimes(2);
+    expect(complete).toHaveBeenCalledTimes(4);
     expect((complete.mock.calls[1]![0] as { user: string }).user).toContain('999');
   });
 
   it('keeps a sound drawing when only the takeaway is wrong twice, with the first sentence that fits', async () => {
     const complete = vi.fn(async () => ({ text: good.replace('[4,5]', '[4,6]') }));
     const plan = await planner(complete)({ body: RATIO_BODY, currentYear: 2026, excludeFocal: [] });
-    expect(complete).toHaveBeenCalledTimes(2);
+    expect(complete).toHaveBeenCalledTimes(3);
     expect(plan).toMatchObject({ focal: '254', takeaway: 'The attention is already here.' });
+  });
+
+  const checked = (plans: string[], problemWith: (card: string) => string | null) => {
+    const calls: Call[] = [];
+    const complete = async (call: Call) => {
+      calls.push(call);
+      if (call.purpose === 'card-plan') return { text: plans.shift() ?? '{}' };
+      if (call.user.includes('## Post')) return { text: '{"clear": true}' };
+      const problem = problemWith(call.user);
+      return { text: JSON.stringify({ understood: 'a claim', clear: !problem, ...(problem ? { problem } : {}) }) };
+    };
+    return { calls, plan: createCardPlanner({ complete } as unknown as LlmClient) };
+  };
+  const input = { body: CONTRAST_BODY, currentYear: 2026, excludeFocal: [] };
+
+  it('plans again, with the reason, when a stranger does not get the card', async () => {
+    const { calls, plan } = checked([contrast, count, count], (card) => (card.includes('Markdown') ? 'markdown of what' : null));
+    expect((await plan(input))?.focal).toBe('8 of 10');
+    expect(calls.filter((c) => c.purpose === 'card-plan')[1]!.user).toContain('markdown of what');
+  });
+
+  it('shows the first reader the card alone, and only then compares with the post', async () => {
+    const { calls, plan } = checked([contrast], () => null);
+    await plan(input);
+    const checks = calls.filter((c) => c.purpose === 'card-check');
+    expect(checks).toHaveLength(2);
+    expect(checks[0]!.user).toContain('Very large: "Markdown"');
+    expect(checks[0]!.user).not.toContain("I'd call this a markdown first");
+    expect(checks[1]!.user).toContain("I'd call this a markdown first");
+  });
+
+  it('writes out one clear sentence when no drawing is understood', async () => {
+    const line = "Shared words aren't shared understanding.";
+    const sentence = JSON.stringify({ sentence: at(CONTRAST_BODY, line) });
+    const { plan } = checked([contrast, contrast.replace('[3]', '[1]'), '{}', '{}', '{}', sentence], (card) =>
+      card.includes('Very large') ? 'unclear' : null,
+    );
+    expect(await plan(input)).toMatchObject({ graphic: { kind: 'quote' }, takeaway: line });
+  });
+
+  it('still draws the plan when nothing at all is understood', async () => {
+    const { plan } = checked([contrast], () => 'unclear');
+    expect((await plan(input))?.graphic.kind).toBe('contrast');
+  });
+
+  it('draws an unchecked plan when the check itself fails', async () => {
+    const complete = vi.fn().mockResolvedValueOnce({ text: contrast }).mockRejectedValue(new LlmError('down', false));
+    const plan = await createCardPlanner({ complete } as unknown as LlmClient)(input);
+    expect(plan?.graphic.kind).toBe('contrast');
   });
 
   it('keeps the drawing without a takeaway when no sentence fits', async () => {

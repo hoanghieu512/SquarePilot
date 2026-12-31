@@ -176,8 +176,8 @@ export function findConsensusTension(hashtag: string, posts: HashtagPost[]): Ten
   return {
     kind: 'consensus',
     claim:
-      `Of the ${posts.length} top posts under ${hashtag}, at least ${threshold} lean on the same ` +
-      `terms (${shared.join(', ')}), so the discussion has settled on one framing.`,
+      `Each of these words appears in at least ${threshold} of the ${posts.length} top posts under ` +
+      `${hashtag}, not necessarily the same posts for every word: ${shared.join(', ')}.`,
     evidence: shared.map((w) => `"${w}" appears in ${counts.get(w)} of ${posts.length} top posts`),
   };
 }

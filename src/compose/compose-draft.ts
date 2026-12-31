@@ -3,7 +3,8 @@ import { DRAFT_BUDGET } from '../llm/budgets.js';
 import { LlmError, type LlmClient, type Tier } from '../llm/client.js';
 import { DRAFTER_SYSTEM, buildPrompt, type DraftRequest } from './drafter.js';
 import { runToneGate } from './tone-gate.js';
-import { checkShape } from './shape-scorer.js';
+import { checkShape, measureShape } from './shape-scorer.js';
+import { planMisses, planShape } from './shape-plan.js';
 import { checkPersona } from './persona-guard.js';
 import { shapePeers, type RecentPost } from './recent-posts.js';
 import type { AnchorAssignment, AnchorTier } from './anchor.js';
@@ -76,7 +77,8 @@ export async function composeDraft(
 ): Promise<ComposeOutcome> {
   const maxAttempts = opts.maxAttempts ?? 3;
   const recent = opts.recent ?? [];
-  const recentShapes = shapePeers(recent, opts.now?.() ?? new Date());
+  const recentShapes = shapePeers(recent, opts.now?.() ?? new Date()).map(measureShape);
+  let plan = planShape(recentShapes, req.mode.constraints);
   const recentPersona = recent.map((p) => p.personaText);
 
   const attempts: GateOutcome[] = [];
@@ -97,7 +99,7 @@ export async function composeDraft(
         tier,
         temperature: 0.85,
         system: DRAFTER_SYSTEM,
-        user: buildPrompt({ ...req, corrections }),
+        user: buildPrompt({ ...req, shape: plan, corrections }),
       });
       tier = result.tier;
     } catch (err) {
@@ -143,7 +145,8 @@ export async function composeDraft(
       tier: 'free',
       anchor: req.anchor,
     });
-    const shape = checkShape(composed.body, recentShapes);
+    const measured = measureShape(composed.body);
+    const shape = checkShape(measured, recentShapes);
     const persona = checkPersona(composed.body, recentPersona);
     // The figure check is code and always runs. The claim judge costs a call,
     // so like the tone judge it is skipped when the draft is going back anyway.
@@ -154,9 +157,15 @@ export async function composeDraft(
       judge: tone.ok && shape.ok && persona.ok,
     });
 
+    let shapeCorrections: string[] = [];
+    if (!shape.ok) {
+      if (planMisses(measured, plan).length === 0) plan = planShape([...recentShapes, measured], req.mode.constraints);
+      shapeCorrections = [shape.reason!, ...planMisses(measured, plan)];
+    }
+
     const next = [
       ...tone.corrections,
-      ...(shape.ok ? [] : [shape.reason!, ...shape.constraints]),
+      ...shapeCorrections,
       ...(persona.ok ? [] : [persona.reason!]),
       ...facts.corrections,
     ];
