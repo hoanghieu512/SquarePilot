@@ -427,3 +427,10 @@ export function newsFigureSources(
     exempt,
   };
 }
+
+const RELATIVE_TIME_RE =
+  /\b(?:(?:past|last|previous|next)\s+(?:[\w-]+\s+)?(?:hours|days|weeks|months)|past day|(?:this|last|past|next)\s+(?:week|month|quarter|year)|yesterday)\b/gi;
+
+export function relativeTimes(text: string): string[] {
+  return [...new Set([...text.matchAll(RELATIVE_TIME_RE)].map((m) => m[0].toLowerCase().replace(/\s+/g, ' ')))];
+}

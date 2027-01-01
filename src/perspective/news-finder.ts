@@ -2,7 +2,7 @@ import { cleanText, type NewsArchive, type NewsArticle } from '../collect/news-a
 import type { HashtagPost } from '../collect/hashtag-reader.js';
 import type { Trend } from '../collect/parse-trends.js';
 import { hashtagToHeadline } from '../compose/data-gate.js';
-import { checkFigures, newsFigureSources } from '../compose/fact-figures.js';
+import { checkFigures, newsFigureSources, relativeTimes } from '../compose/fact-figures.js';
 import { JUDGE_BUDGET, PLAN_BUDGET } from '../llm/budgets.js';
 import { LlmError, type LlmClient } from '../llm/client.js';
 import { createLogger } from '../utils/logger.js';
@@ -48,7 +48,8 @@ const PICK_SYSTEM =
   'of view a market reader could disagree with, built only from the picked reports: no fact, figure, cause or ' +
   'name that is not in them, and not a question. Say what the event changes or what people misread about it; do ' +
   'not just retell it and do not predict a price. What a report calls alleged, accused, charged or suspected ' +
-  'stays so, and a claim only one outlet makes names that outlet. Skip a report that reads as older than the ' +
+  'stays so, and a claim only one outlet makes names that outlet. Use dates or ' +
+  'months, never relative times such as "this month". Skip a report that reads as older than the ' +
   'trend or as background, not news of these days. If an already covered story below is the same event, pick ' +
   'nothing and mark it covered. Reply with JSON only: {"ids":[1,2],"take":"..."}, or {"ids":[],"take":""} when ' +
   'nothing matches, or {"ids":[],"take":"","covered":true} when the event is already covered.';
@@ -145,6 +146,10 @@ function readPick(text: string, input: FindNewsInput, articles: NewsArticle[]): 
   const take = typeof raw.take === 'string' ? cleanText(raw.take) : '';
   if (take.length < MIN_TAKE_LENGTH) return { ok: false, reason: 'the take is too short', retry: true };
   if (take.endsWith('?')) return { ok: false, reason: 'the take is a question', retry: true };
+  const relative = relativeTimes(take);
+  if (relative.length > 0) {
+    return { ok: false, reason: `the take says ${relative.join(', ')}; use the date or month`, retry: true };
+  }
   const dated = newsFigureSources(evidence, '');
   const figures = checkFigures(take, [hashtagToHeadline(input.trend.hashtag), ...dated.evidence], {
     currentYear: input.now.getUTCFullYear(),

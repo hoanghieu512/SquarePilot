@@ -2,7 +2,7 @@ import { LlmError, type LlmClient, type Tier } from '../llm/client.js';
 import { JUDGE_BUDGET } from '../llm/budgets.js';
 import type { DraftRequest } from './drafter.js';
 import { isNews } from '../perspective/types.js';
-import { checkFigures, newsFigureSources } from './fact-figures.js';
+import { checkFigures, newsFigureSources, relativeTimes } from './fact-figures.js';
 import { hashtagToHeadline } from './data-gate.js';
 import { groupDigits } from '../utils/numbers.js';
 
@@ -160,8 +160,13 @@ export async function runFactGate(
   const { texts, exempt } = figureSources(sources);
   const figures = checkFigures(draft, texts, { currentYear: opts.currentYear, exempt });
   const unsupportedFigures = figures.unsupported.map((f) => f.raw);
-  if (!figures.ok) {
-    return { ok: false, corrections: figures.corrections, unsupportedFigures, usedModel: false };
+  const timing = sources.news
+    ? relativeTimes(draft).map(
+        (t) => `"${t}" counts from the day of the report, not from today. Give the date or month, or leave the time out.`,
+      )
+    : [];
+  if (!figures.ok || timing.length > 0) {
+    return { ok: false, corrections: [...figures.corrections, ...timing], unsupportedFigures, usedModel: false };
   }
   if (opts.judge === false) {
     return { ok: true, corrections: [], unsupportedFigures, usedModel: false };

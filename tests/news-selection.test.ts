@@ -247,6 +247,23 @@ describe('prompts', () => {
     expect((await check('Some 31 exchanges were hit.', other)).ok).toBe(true);
   });
 
+  it('refuses times counted from the day of a report', async () => {
+    const llm = { complete: async () => ({ text: '{"pass":true,"violations":[]}' }) } as unknown as LlmClient;
+    const check = (text: string, perspective: Perspective) =>
+      runFactGate(text, factSourcesFrom(request(perspective)), { llm, currentYear: 2027 });
+
+    for (const time of ['earlier this month', 'over the past 24 hours', 'in the last few days', 'yesterday', 'last week']) {
+      const verdict = await check(`Prices fell ${time}.`, newsPerspective);
+      expect(verdict.ok).toBe(false);
+      expect(verdict.corrections.join(' ')).toContain('not from today');
+      expect((await check(`Prices fell ${time}.`.replace('24', 'few'), other)).ok).toBe(true);
+    }
+    for (const text of ['I read the reports on this today.', 'Prices fell in December.', 'It will not end overnight.', 'The last day of December.']) {
+      expect((await check(text, newsPerspective)).ok).toBe(true);
+    }
+    expect(buildPrompt(request(newsPerspective))).toContain('not from today');
+  });
+
   it('leaves other prompts as they were', async () => {
     const prompt = buildPrompt(request(other));
     expect(prompt).toContain('Attention: 137,290 views across 1,856 posts.\n\n### The point of view');

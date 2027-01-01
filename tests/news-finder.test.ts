@@ -99,6 +99,13 @@ describe('findNews', () => {
     expect(complete.mock.calls[2]![0].user).toContain('figures the reports do not');
   });
 
+  it('retries once on a relative time', async () => {
+    const bad = pick([1, 2], 'The bank moved earlier this month and the market still refuses to believe it.');
+    const { result, complete } = run([QUERIES, bad, pick([1, 2])]);
+    expect((await result).ok).toBe(true);
+    expect(complete.mock.calls[2]![0].user).toContain('the take says this month');
+  });
+
   it('gives up after a second bad take', async () => {
     const { result, complete } = run([QUERIES, pick([1, 2], 'Too short.'), pick([1, 2], 'Is the bank really waiting this time?')]);
     expect(await result).toEqual({ ok: false, reason: 'the take is a question' });
