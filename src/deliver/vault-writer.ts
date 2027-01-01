@@ -3,6 +3,7 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type { VisualSchema } from '../compose/data-gate.js';
 import { DISCLAIMER, HARD_CAP_NFD, stripDisclaimer } from '../compose/text-validation.js';
+import { parseNewsSources } from '../perspective/types.js';
 import { latestOfferedVisual } from '../visual/draft-visual.js';
 import { hashtagToHeadline } from '../compose/data-gate.js';
 import { vietnamDate } from '../compose/recent-posts.js';
@@ -50,6 +51,7 @@ interface DraftRow {
   source_ref: string | null;
   perspective_summary: string | null;
   mode: string | null;
+  news_sources: string | null;
   hashtag: string;
   view_count: number;
   content_count: number;
@@ -60,7 +62,7 @@ function loadDraft(db: Database.Database, draftId: number): DraftRow {
     .prepare(
       `SELECT d.id, d.body, d.nfc_len, d.nfd_len, d.status, d.reject_reason, d.tone_gate, d.shape_gate,
               d.persona_gate, d.fact_gate, d.model_used, d.escalated, d.anchor_tier, d.anchor_ref, d.created_at,
-              s.outcome, s.source_ref, s.perspective_summary, s.mode,
+              s.outcome, s.source_ref, s.perspective_summary, s.mode, s.news_sources,
               t.hashtag, t.view_count, t.content_count
        FROM drafts d
        JOIN selections s ON s.id = d.selection_id
@@ -133,6 +135,15 @@ function sourceFields(d: DraftRow): { source: string; backLink: string } {
     return { source: `lenses/${d.source_ref}.md`, backLink: `_← Lens: [[${d.source_ref}]]_` };
   }
   return { source: `tension in ${d.hashtag}`, backLink: `_← Tension trong trend ${d.hashtag}_` };
+}
+
+function newsLines(d: DraftRow): string[] {
+  const sources = parseNewsSources(d.news_sources);
+  if (sources.length === 0) return [];
+  return [
+    ...sources.map((s) => `- ${s.outlet}: "${s.title}" ${s.url} (${s.date.slice(0, 10)})`),
+    '- News found via GDELT (https://www.gdeltproject.org/)',
+  ];
 }
 
 function gatesLine(d: DraftRow): string {
@@ -251,6 +262,7 @@ export function writePublishedPost(
     post.share_link
       ? `- Binance Square: ${post.share_link}`
       : `- Binance Square post id: ${post.square_post_id ?? 'none returned'}`,
+    ...newsLines(d),
   ];
 
   // The text exactly as published, laid out like a hand-written post: the
@@ -363,6 +375,7 @@ export function writeUnpublishedDraft(
   const date = vaultDate(new Date(d.created_at));
   const mdPath = path.join(dir, freeName(dir, `${date}-${postSlug(d.hashtag)}-d${d.id}`, '.md'));
   const { source, backLink } = sourceFields(d);
+  const news = newsLines(d);
   const md = [
     '---',
     'pipeline: square-pilot',
@@ -386,6 +399,7 @@ export function writeUnpublishedDraft(
     '',
     d.body,
     '',
+    ...(news.length > 0 ? ['## Nguồn', ...news, ''] : []),
   ].join('\n');
   fs.writeFileSync(mdPath, md, { flag: 'wx' });
   return mdPath;

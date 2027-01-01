@@ -95,3 +95,14 @@ describe('migrations', () => {
     expect(tableNames(first)).toContain('drafts');
   });
 });
+
+describe('migration 7', () => {
+  it('adds a nullable news_sources column to selections', () => {
+    const db = memoryDb();
+    const column = (db.prepare('PRAGMA table_info(selections)').all() as { name: string; notnull: number }[]).find(
+      (c) => c.name === 'news_sources',
+    );
+    expect(column).toMatchObject({ notnull: 0 });
+    db.close();
+  });
+});

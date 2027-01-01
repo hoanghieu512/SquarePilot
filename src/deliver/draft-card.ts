@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { parseNewsSources } from '../perspective/types.js';
 import { latestVisual } from '../visual/draft-visual.js';
 import type { DraftCard } from './zalo-approver.js';
 
@@ -24,6 +25,7 @@ interface CardRow {
   source_ref: string | null;
   perspective_summary: string | null;
   mode: string | null;
+  news_sources: string | null;
   hashtag: string;
 }
 
@@ -42,7 +44,8 @@ export function loadDraftCard(
     .prepare(
       `SELECT d.id, d.body, d.nfc_len, d.nfd_len, d.tone_gate, d.shape_gate, d.persona_gate,
               d.fact_gate, d.model_used, d.escalated, d.anchor_tier, d.anchor_ref,
-              s.outcome, s.source_ref, s.perspective_summary, s.mode, t.hashtag
+              s.outcome, s.source_ref, s.perspective_summary, s.mode, s.news_sources,
+              t.hashtag
        FROM drafts d
        JOIN selections s ON s.id = d.selection_id
        JOIN trends t ON t.id = s.trend_id
@@ -50,6 +53,7 @@ export function loadDraftCard(
     )
     .get(draftId) as CardRow | undefined;
   if (!r) throw new Error(`no draft ${draftId}`);
+  const sources = parseNewsSources(r.news_sources);
 
   return {
     draftId: r.id,
@@ -69,5 +73,6 @@ export function loadDraftCard(
     },
     anchor: { tier: r.anchor_tier, ref: r.anchor_ref },
     photoUrl: latestVisual(db, draftId)?.imageUrl ?? null,
+    ...(sources.length > 0 ? { sources } : {}),
   };
 }

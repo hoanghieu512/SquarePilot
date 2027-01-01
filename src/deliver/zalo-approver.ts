@@ -3,6 +3,7 @@ import { createLogger } from '../utils/logger.js';
 import { abortableSleep } from '../utils/network.js';
 import { watchForSleep } from '../utils/sleep-watch.js';
 import type { ZaloApi, ZaloUpdate } from './zalo-api.js';
+import type { NewsSource } from '../perspective/types.js';
 import { DRAFT_CODE_ALPHABET, draftCode, parseDraftCode } from './draft-code.js';
 import {
   expireStale,
@@ -47,6 +48,7 @@ export interface DraftCard {
   gates: Record<string, string>;
   anchor: { tier: string | null; ref: string | null };
   photoUrl: string | null;
+  sources?: NewsSource[];
 }
 
 export interface ApproverDeps {
@@ -190,13 +192,25 @@ function formatHeader(card: DraftCard, code: string, maxLen: number): string {
     ].join('\n');
 
   const full = build(card.perspective.summary);
-  if (full.length <= maxLen) return full;
+  if (full.length <= maxLen) return appendSources(full, card.sources ?? [], maxLen);
 
   const excess = full.length - maxLen;
   const keep = Math.max(0, card.perspective.summary.length - excess - 1);
   const shortened = build(`${card.perspective.summary.slice(0, keep)}…`);
   if (shortened.length <= maxLen) return shortened;
   return `${shortened.slice(0, Math.max(0, maxLen - 1))}…`;
+}
+
+function appendSources(header: string, sources: NewsSource[], maxLen: number): string {
+  let text = header;
+  let label = '\nsources:';
+  for (const source of sources) {
+    const next = `${text}${label}\n${source.outlet}: ${source.url}`;
+    if (next.length > maxLen) break;
+    text = next;
+    label = '';
+  }
+  return text;
 }
 
 /**

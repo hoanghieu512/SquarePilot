@@ -6,9 +6,17 @@ import { collectTrends, type EligibleTrend } from './collect/trend-collector.js'
 import { readHashtagPosts, type HashtagPost } from './collect/hashtag-reader.js';
 import { readAngles, syncAngles } from './perspective/angle-store.js';
 import { readLenses, syncLenses } from './perspective/lens-store.js';
-import { consensusUsedRecently, recordSelection, selectPerspective } from './perspective/selector.js';
+import {
+  consensusUsedRecently,
+  recentNewsStories,
+  recordSelection,
+  selectPerspective,
+  type SelectorInput,
+} from './perspective/selector.js';
+import { findNews } from './perspective/news-finder.js';
+import { createNewsArchive, type NewsArchive } from './collect/news-archive.js';
 import { gatherAll } from './perspective/evidence.js';
-import type { SelectionResult } from './perspective/types.js';
+import { isNews, type Perspective, type SelectionResult } from './perspective/types.js';
 import { recentModes, selectMode, type ModeChoice } from './compose/modes.js';
 import { runDataGate, type DataGateResult, type VisualSchema } from './compose/data-gate.js';
 import { loadVoiceAssets } from './compose/prompt-assets.js';
@@ -39,6 +47,7 @@ export interface Candidate {
   dataGate: DataGateResult | null;
   mode: ModeChoice | null;
   selectionId: number;
+  covered?: boolean;
 }
 
 /**
@@ -150,11 +159,37 @@ export async function draftAndDraw(
   return { draft, draftId, visual: { ...drawn.rendered, path: drawn.visual.pngPath! } };
 }
 
+function isDraftable(c: Candidate): boolean {
+  return c.selection.outcome !== 'stop' && c.dataGate?.ok === true && c.mode !== null;
+}
+
+function storyCandidate(candidates: Candidate[]): Candidate | undefined {
+  return candidates.find(
+    (c) =>
+      isDraftable(c) &&
+      c.selection.outcome !== 'stop' &&
+      (c.selection.outcome === 'angle' || isNews(c.selection.perspective)),
+  );
+}
+
+export function cardSource(perspective: Perspective, now: Date): string | null {
+  return isNews(perspective) ? `DATA: news reports via GDELT · ${now.toISOString().slice(0, 10)}` : null;
+}
+
+export function chooseCandidate(candidates: Candidate[]): Candidate | null {
+  return (
+    storyCandidate(candidates) ??
+    candidates.find((c) => isDraftable(c) && !c.covered) ??
+    candidates.find(isDraftable) ??
+    null
+  );
+}
+
 /**
  * Everything up to but not including the draft.
  *
- * Trends are tried in order until one produces both a perspective and enough
- * data for a visual. Trying more than one is deliberate: the day's slot should
+ * Trends are tried in order for a perspective and enough data for a visual;
+ * one with an angle or news is preferred. Trying more than one is deliberate: the day's slot should
  * not be lost because the highest-ranked trend happened to be unusable.
  */
 export async function runUpToDraft(
@@ -169,6 +204,7 @@ export async function runUpToDraft(
     llm?: LlmClient;
     /** Where to write the rendered PNG. Omit to skip rendering. */
     visualDir?: string;
+    newsArchive?: NewsArchive;
   } = {},
 ): Promise<PipelineResult> {
   const angles = readAngles(path.join(config.vaultDir, 'angles'));
@@ -183,8 +219,10 @@ export async function runUpToDraft(
   const consensusBlocked = consensusUsedRecently(db);
   if (consensusBlocked) logger.info('Shared-word posts are off this run: one was offered recently');
 
+  const newsArchive = options.llm ? (options.newsArchive ?? createNewsArchive()) : undefined;
+  const covered = recentNewsStories(db, new Date());
+
   const candidates: Candidate[] = [];
-  let chosen: Candidate | null = null;
 
   for (const trend of collected.eligible.slice(0, options.maxTrends ?? 5)) {
     const topPosts = await readHashtagPosts(trend.hashtag, 10).catch((err) => {
@@ -201,7 +239,7 @@ export async function runUpToDraft(
       authorNotes: options.authorNotes,
     });
 
-    const selection = selectPerspective({
+    const input: SelectorInput = {
       trend,
       allTrends: collected.all,
       angles,
@@ -209,10 +247,29 @@ export async function runUpToDraft(
       topPosts,
       lensEvidence,
       consensusUsedRecently: consensusBlocked,
-    });
+    };
+    let selection = selectPerspective(input);
+    const gate = runDataGate({ trend, topPosts });
+    let isCovered = false;
+
+    if (options.llm && newsArchive && selection.outcome !== 'angle' && gate.ok && !storyCandidate(candidates)) {
+      const found = await findNews({
+        llm: options.llm,
+        archive: newsArchive,
+        trend,
+        topPosts,
+        covered,
+        now: new Date(),
+      });
+      isCovered = !found.ok && found.covered === true;
+      selection = selectPerspective({
+        ...input,
+        ...(found.ok ? { news: found.news } : { newsReason: found.reason }),
+      });
+    }
 
     // The data gate only matters once there is something to say.
-    const dataGate = selection.outcome === 'stop' ? null : runDataGate({ trend, topPosts });
+    const dataGate = selection.outcome === 'stop' ? null : gate;
     const mode = selection.outcome === 'stop' || !dataGate?.ok ? null : selectMode(recent);
 
     const selectionId = recordSelection(
@@ -223,13 +280,18 @@ export async function runUpToDraft(
       dataGate ? (dataGate.ok ? 'pass' : `fail: ${dataGate.reason}`) : null,
     );
 
-    const candidate: Candidate = { trend, topPosts, selection, dataGate, mode, selectionId };
-    candidates.push(candidate);
-
-    if (!chosen && selection.outcome !== 'stop' && dataGate?.ok && mode) {
-      chosen = candidate;
-    }
+    candidates.push({
+      trend,
+      topPosts,
+      selection,
+      dataGate,
+      mode,
+      selectionId,
+      ...(isCovered ? { covered: true } : {}),
+    });
   }
+
+  const chosen = chooseCandidate(candidates);
 
   if (!chosen) {
     logger.info('Nothing to write today - no trend produced both a perspective and a visual');
@@ -257,7 +319,7 @@ export async function runUpToDraft(
     perspective,
     rawNotes: perspective.kind === 'lens' ? (options.authorNotes?.[perspective.ref] ?? []) : [],
     bank: readAnchorBank(config.vaultDir),
-    pipelineFacts: pipelineFactsFor(chosen.trend, chosen.topPosts),
+    pipelineFacts: pipelineFactsFor(chosen.trend, chosen.topPosts, perspective.sources),
     recentTiers: recentAnchorTiers(db),
     personaCapInUse: personaCapInUse(history.map((p) => p.personaText)),
     now: new Date(),
@@ -269,6 +331,7 @@ export async function runUpToDraft(
 
   const lensIcon = perspective.kind === 'lens' ? lenses.find((l) => l.id === perspective.ref)?.icon : undefined;
   const texture = paperTexture(config.vaultDir);
+  const newsSource = cardSource(perspective, new Date());
 
   // The data gate passed for `chosen`, or it would not have been chosen.
   const context: DraftContext = {
@@ -286,6 +349,7 @@ export async function runUpToDraft(
       // A post from a lens carries that lens's icon; angles and tensions have none.
       ...(lensIcon ? { icon: lensIcon } : {}),
       ...(texture ? { texture } : {}),
+      ...(newsSource ? { footer_source: newsSource } : {}),
     },
   };
 

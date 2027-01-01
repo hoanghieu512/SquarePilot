@@ -200,6 +200,13 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE posts ADD COLUMN share_link TEXT;
     `,
   },
+  {
+    version: 7,
+    name: 'selection_news_sources',
+    sql: `
+      ALTER TABLE selections ADD COLUMN news_sources TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(db: Database.Database): void {

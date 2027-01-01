@@ -5,7 +5,8 @@ import { usableAngles, type Angle } from './angle-store.js';
 import { eligibleLenses, verifyEvidence, type Lens } from './lens-store.js';
 import { findTensions, significantWords, type Tension } from './tension-finder.js';
 import { classifyTopics } from './topics.js';
-import type { Perspective, Rejection, SelectionResult } from './types.js';
+import type { NewsPerspective } from './news-finder.js';
+import { NEWS_REF, type Perspective, type Rejection, type SelectionResult } from './types.js';
 
 export interface SelectorInput {
   trend: Trend;
@@ -17,25 +18,45 @@ export interface SelectorInput {
   /** Evidence gathered for a lens, keyed by lens id. Empty means none found. */
   lensEvidence?: Record<string, string[]>;
   consensusUsedRecently?: boolean;
+  news?: NewsPerspective | null;
+  newsReason?: string;
   now?: Date;
 }
 
 export const CONSENSUS_WINDOW_POSTS = 5;
+
+export const NEWS_COVERED_DAYS = 7;
+
+const OFFERED_DRAFT = `EXISTS (
+  SELECT 1 FROM drafts d JOIN visuals v ON v.draft_id = d.id
+   WHERE d.selection_id = s.id AND v.offered_at IS NOT NULL
+)`;
 
 export function consensusUsedRecently(db: Database.Database): boolean {
   const recent = db
     .prepare(
       `SELECT s.outcome AS outcome, s.source_ref AS ref
          FROM selections s
-        WHERE EXISTS (
-          SELECT 1 FROM drafts d JOIN visuals v ON v.draft_id = d.id
-           WHERE d.selection_id = s.id AND v.offered_at IS NOT NULL
-        )
+        WHERE ${OFFERED_DRAFT}
         ORDER BY s.id DESC
         LIMIT ?`,
     )
     .all(CONSENSUS_WINDOW_POSTS - 1) as { outcome: string; ref: string | null }[];
   return recent.some((r) => r.outcome === 'tension' && r.ref === 'consensus');
+}
+
+export function recentNewsStories(db: Database.Database, now: Date): string[] {
+  const since = new Date(now.getTime() - NEWS_COVERED_DAYS * 86_400_000).toISOString();
+  const rows = db
+    .prepare(
+      `SELECT s.perspective_summary AS summary
+         FROM selections s
+        WHERE s.source_ref = ? AND s.created_at >= ? AND s.perspective_summary IS NOT NULL
+          AND ${OFFERED_DRAFT}
+        ORDER BY s.id DESC`,
+    )
+    .all(NEWS_REF, since) as { summary: string }[];
+  return rows.map((r) => r.summary);
 }
 
 /**
@@ -61,7 +82,7 @@ function angleMatches(angle: Angle, trendWords: Set<string>): string[] {
 }
 
 /**
- * Walk `angle → lens → tension → stop`.
+ * Walk `angle → news → lens → tension → stop`.
  *
  * Every rung records why each candidate lost, including the run that ends in
  * `stop`. Without those rows a quiet day and a broken selector look identical
@@ -109,6 +130,24 @@ export function selectPerspective(input: SelectorInput): SelectionResult {
       },
       rejected,
     };
+  }
+
+  if (input.news) {
+    return {
+      outcome: 'tension',
+      perspective: {
+        kind: 'tension',
+        ref: NEWS_REF,
+        summary: input.news.take,
+        evidence: input.news.evidence,
+        guardrails: [],
+        sources: input.news.sources,
+      },
+      rejected,
+    };
+  }
+  if (input.newsReason) {
+    rejected.push({ rung: 'tension', candidate: NEWS_REF, reason: input.newsReason });
   }
 
   // Rung 2 — a reusable lens, but only with the evidence it demands.
@@ -199,11 +238,12 @@ export function recordSelection(
 ): number {
   const ref = result.outcome === 'stop' ? null : result.perspective.ref;
   const summary = result.outcome === 'stop' ? null : result.perspective.summary;
+  const sources = result.outcome === 'stop' ? undefined : result.perspective.sources;
   const info = db
     .prepare(
       `INSERT INTO selections
-         (trend_id, outcome, source_ref, perspective_summary, mode, rejected_notes, data_gate, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         (trend_id, outcome, source_ref, perspective_summary, mode, rejected_notes, data_gate, created_at, news_sources)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       trendId,
@@ -214,6 +254,7 @@ export function recordSelection(
       JSON.stringify(result.rejected.map((r) => `[${r.rung}] ${r.candidate}: ${r.reason}`)),
       dataGate,
       new Date().toISOString(),
+      sources ? JSON.stringify(sources) : null,
     );
   return Number(info.lastInsertRowid);
 }

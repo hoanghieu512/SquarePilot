@@ -1,5 +1,5 @@
 import type { PipelineResult } from '../pipeline.js';
-import type { Rejection } from '../perspective/types.js';
+import { NEWS_REF, type Rejection } from '../perspective/types.js';
 
 /**
  * The message a scheduled run sends when it ends without a post.
@@ -36,7 +36,9 @@ export function explainStop(rejected: Rejection[]): string {
     else if (lenses.some((r) => /does not cover/.test(r.reason))) parts.push('other lenses do not cover it');
   }
 
-  const tensions = rejected.filter((r) => r.rung === 'tension');
+  if (rejected.some((r) => r.rung === 'tension' && r.candidate === NEWS_REF)) parts.push('no matching news');
+
+  const tensions = rejected.filter((r) => r.rung === 'tension' && r.candidate !== NEWS_REF);
   if (tensions.some((r) => /^shared words already used/.test(r.reason))) {
     parts.push('only shared words, used recently');
   } else if (tensions.length > 0) parts.push('no tension about it');

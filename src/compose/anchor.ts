@@ -1,7 +1,7 @@
 import type { Trend } from '../collect/parse-trends.js';
 import type { HashtagPost } from '../collect/hashtag-reader.js';
 import type { AnchorBank, BankAnchor } from '../perspective/anchor-bank.js';
-import type { Perspective } from '../perspective/types.js';
+import type { NewsSource, Perspective } from '../perspective/types.js';
 import { detectPersona } from './persona-guard.js';
 import { groupDigits } from '../utils/numbers.js';
 
@@ -106,7 +106,10 @@ export function resolveAnchor(input: AnchorInput): AnchorAssignment {
  * call can fail without stopping the run, so reading is claimed only when posts
  * came back.
  */
-export function pipelineFactsFor(trend: Trend, topPosts: HashtagPost[]): string[] {
+export function pipelineFactsFor(trend: Trend, topPosts: HashtagPost[], sources?: NewsSource[]): string[] {
+  if (sources) {
+    return [`Read the headlines and summaries of ${sources.length} news reports on this story today.`];
+  }
   const facts: string[] = [];
   if (topPosts.length > 0) {
     facts.push(`Read the ${topPosts.length} most-read posts under ${trend.hashtag} on Binance Square.`);

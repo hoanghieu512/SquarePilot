@@ -1,7 +1,8 @@
 import { LlmError, type LlmClient, type Tier } from '../llm/client.js';
 import { JUDGE_BUDGET } from '../llm/budgets.js';
 import type { DraftRequest } from './drafter.js';
-import { checkFigures } from './fact-figures.js';
+import { isNews } from '../perspective/types.js';
+import { checkFigures, newsFigureSources } from './fact-figures.js';
 import { hashtagToHeadline } from './data-gate.js';
 import { groupDigits } from '../utils/numbers.js';
 
@@ -31,29 +32,33 @@ export interface FactSources {
   guardrails: string[];
   /** First-person material the anchor allows. */
   anchorMaterial: string[];
+  news?: boolean;
 }
 
 /** Exactly what the drafter was shown as material, and nothing it was told to avoid. */
 export function factSourcesFrom(req: DraftRequest): FactSources {
+  const news = isNews(req.perspective);
   return {
     hashtag: req.trend.hashtag,
-    trendLine: `${groupDigits(req.trend.viewCount)} views across ${groupDigits(req.trend.contentCount)} posts.`,
+    trendLine: news
+      ? ''
+      : `${groupDigits(req.trend.viewCount)} views across ${groupDigits(req.trend.contentCount)} posts.`,
     summary: req.perspective.summary,
     evidence: req.perspective.evidence,
     guardrails: req.perspective.guardrails,
     anchorMaterial: req.anchor.material,
+    ...(news ? { news } : {}),
   };
 }
 
-function sourceTexts(s: FactSources): string[] {
-  return [
-    hashtagToHeadline(s.hashtag),
-    s.trendLine,
-    s.summary,
-    ...s.evidence,
-    ...s.guardrails,
-    ...s.anchorMaterial,
-  ];
+function figureSources(s: FactSources): { texts: string[]; exempt: string[] } {
+  const { evidence, summary, exempt } = s.news
+    ? newsFigureSources(s.evidence, s.summary)
+    : { evidence: s.evidence, summary: s.summary, exempt: [] };
+  return {
+    texts: [hashtagToHeadline(s.hashtag), s.trendLine, summary, ...evidence, ...s.guardrails, ...s.anchorMaterial],
+    exempt,
+  };
 }
 
 const JUDGE_SYSTEM = `You check one English post for factual claims that its sources do not support.
@@ -76,6 +81,14 @@ Source lines that begin with "A top post states" are other people's claims,
 not facts. The post may repeat one only as a claim ("a widely shared post puts
 it at ..."). Report the post when it states such a claim as established fact.
 
+Source lines of the form "<outlet> reported on <date>: ..." are news reporting.
+The post may state what they say as fact, with two limits. What a line calls
+alleged, accused, charged or suspected is not established fact: report the post
+when it states it as one. A claim only one outlet makes is that outlet's claim
+and should carry its name. When the point of view is labelled as
+the writer's opinion that still needs evidence, report any event, cause or fact
+in it that the post states and no evidence line supports.
+
 Reply with a JSON object and nothing else:
 {"pass": boolean, "violations": ["the exact claim from the post - what the sources do or do not say"]}
 
@@ -86,8 +99,11 @@ function buildJudgePrompt(draft: string, s: FactSources): string {
   return [
     '## Sources',
     `Trending hashtag: ${s.hashtag}`,
-    `Attention: ${s.trendLine}`,
-    `Point of view (not a claim to check): ${s.summary}`,
+    ...(s.news
+      ? [
+          `Point of view (the writer's opinion, but any event, cause or fact inside it still needs an evidence line): ${s.summary}`,
+        ]
+      : [`Attention: ${s.trendLine}`, `Point of view (not a claim to check): ${s.summary}`]),
     '',
     '### Evidence',
     lines(s.evidence),
@@ -141,7 +157,8 @@ export async function runFactGate(
   sources: FactSources,
   opts: FactGateOptions,
 ): Promise<FactVerdict> {
-  const figures = checkFigures(draft, sourceTexts(sources), { currentYear: opts.currentYear });
+  const { texts, exempt } = figureSources(sources);
+  const figures = checkFigures(draft, texts, { currentYear: opts.currentYear, exempt });
   const unsupportedFigures = figures.unsupported.map((f) => f.raw);
   if (!figures.ok) {
     return { ok: false, corrections: figures.corrections, unsupportedFigures, usedModel: false };

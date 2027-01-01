@@ -1,6 +1,6 @@
 import type { Trend } from '../collect/parse-trends.js';
 import type { HashtagPost } from '../collect/hashtag-reader.js';
-import type { Perspective } from '../perspective/types.js';
+import { isNews, type Perspective } from '../perspective/types.js';
 import type { ModeSpec } from './modes.js';
 import { constraintsAsInstructions } from './modes.js';
 import type { ShapePlan } from './shape-plan.js';
@@ -22,6 +22,15 @@ export interface DraftRequest {
   /** Feedback from a failed gate, fed back on a rewrite. */
   corrections?: string[];
 }
+
+const NEWS_BRIEF =
+  '### This post is about a news event\n\n' +
+  "- Write about the event itself and what it means, not about the hashtag's popularity, view counts or post counts.\n" +
+  '- Name one outlet for the main fact.\n' +
+  '- Put the facts in your own words and never copy a headline.\n' +
+  '- An evidence line that starts with an outlet name and "reported on" is that outlet\'s reporting.\n' +
+  '- What a report calls alleged, accused, charged or suspected stays so; never state it as established fact.\n' +
+  '- Attribute a claim that only one outlet makes to that outlet.';
 
 const SYSTEM = `You write short posts for Binance Square as one specific person.
 
@@ -47,6 +56,10 @@ export function buildPrompt(req: DraftRequest): string {
   const { trend, perspective, mode, topPosts, assets } = req;
 
   const parts: string[] = [];
+  const news = isNews(perspective);
+  const attention = news
+    ? ''
+    : `Attention: ${groupDigits(trend.viewCount)} views across ${groupDigits(trend.contentCount)} posts.\n`;
 
   parts.push('## Layer 0 - Who is writing\n\n' + assets.aboutMe);
   parts.push('## Layer 1 - Voice\n\n' + assets.toneGuidelines);
@@ -54,12 +67,14 @@ export function buildPrompt(req: DraftRequest): string {
   parts.push(
     '## Layer 2 - Today\n\n' +
       `Trending hashtag: ${trend.hashtag}\n` +
-      `Attention: ${groupDigits(trend.viewCount)} views across ${groupDigits(trend.contentCount)} posts.\n\n` +
+      `${attention}\n` +
       `### The point of view you are writing from (${perspective.kind})\n\n` +
       `${perspective.summary}\n\n` +
       '### Evidence. Use it. Do not add facts beyond it.\n\n' +
       perspective.evidence.map((e) => `- ${e}`).join('\n'),
   );
+
+  if (news) parts.push(NEWS_BRIEF);
 
   if (perspective.guardrails.length > 0) {
     parts.push(

@@ -390,3 +390,40 @@ export function figureAppearsIn(raw: string, text: string): boolean {
   const sources = extractFiguresInternal(text, undefined, true);
   return targets.every((fig) => isSupported(fig, sources));
 }
+
+const MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+const REPORT_DATE_RE = / reported on ([A-Z][a-z]{2}) (\d{1,2}):/;
+
+function datePhrases(month: string, day: string): string[] {
+  const full = MONTHS.find((m) => m.startsWith(month)) ?? month;
+  const names = [month, `${month}.`, full, ...(month === 'Sep' ? ['Sept', 'Sept.'] : [])];
+  return names.flatMap((name) => [`${name} ${day}`, `${day} ${name}`]);
+}
+
+export function newsFigureSources(
+  evidence: string[],
+  summary: string,
+): { evidence: string[]; summary: string; exempt: string[] } {
+  const exempt = evidence.flatMap((line) => {
+    const date = line.match(REPORT_DATE_RE);
+    return date ? datePhrases(date[1]!, date[2]!) : [];
+  });
+  return {
+    evidence: evidence.map((line) => line.replace(REPORT_DATE_RE, ' reported:')),
+    summary: exempt.reduce((text, phrase) => text.split(phrase).join(' '), summary),
+    exempt,
+  };
+}

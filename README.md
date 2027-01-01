@@ -121,6 +121,14 @@ Toàn bộ các biến môi trường trong `.env.example` và cách mã nguồn
 | `SQUAREPILOT_FONT_SET` | Không | `zodiak-azeret` | Cặp font của thẻ: `zodiak-azeret`, `bespoke-serif-azeret` hoặc `system` (Georgia và Courier New). Font hệ thống luôn được nạp kèm để vẽ chữ mà font chính thiếu, như dấu tiếng Việt. |
 | `LOG_LEVEL` | Không | `info` | Mức độ chi tiết của log xuất ra thiết bị đầu cuối (`debug`, `info`, `warn`, `error`). |
 
+## Bước tin tức
+
+Với mỗi hashtag đang thịnh hành, khi có model để gọi, bot tìm tin thật về sự kiện đó và viết từ tin (`src/collect/news-archive.ts`, `src/perspective/news-finder.ts`). Bậc này nằm sau `angle` và trước `lens`. Bot chỉ tìm khi hashtag đủ số liệu để dựng ảnh và chưa có ứng viên nào trước đó có tin hoặc `angle`; ứng viên có tin hoặc `angle` được ưu tiên hơn ứng viên còn lại.
+
+Nguồn là GDELT Global Article List: các bài tiếng Anh trong 48 giờ gần nhất (khoảng 384 file, 224 MB mỗi lượt, tải ở lần tìm đầu tiên). Bài của `cointelegraph.com` và `theblock.co` bị bỏ vì điều khoản của họ cấm AI dùng nội dung. Một tin chỉ được dùng khi có ít nhất 2 báo khác nhau đưa về cùng sự kiện. Nguồn được ghi trong tin duyệt Zalo và trong ghi chú ở vault.
+
+Dữ liệu tin tức: [The GDELT Project](https://www.gdeltproject.org/).
+
 ## Ranh giới và an toàn
 
 Hệ thống thực thi các ranh giới an toàn sau đây thông qua mã nguồn và thiết kế đặc tả:
