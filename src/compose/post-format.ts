@@ -11,7 +11,7 @@ const YEAR = /^(19|20)\d{2}$/;
  * may not be a letter, digit, "." "," ":" "/" "#" or "$", and the number may
  * not run on into a letter or a decimal part.
  */
-const LONG_NUMBER = /(?<![\w.,:/#$])(\$?)(\d{4,})(?!\w|[.,:]\d)/g;
+const LONG_NUMBER = /(?<![\w.,:/#$])(\$?)(\d{4,})(?!\w|[.,:]\d)(?!\s+(?:GMT|UTC|[ECMP][SD]?T|BST|CET|hours|hrs)\b)/g;
 
 /**
  * "283050 views across 2344 posts" → "283,050 views across 2,344 posts".

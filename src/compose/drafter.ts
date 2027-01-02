@@ -30,7 +30,8 @@ const NEWS_BRIEF =
   '- Put the facts in your own words and never copy a headline.\n' +
   '- An evidence line that starts with an outlet name and "reported on" is that outlet\'s reporting.\n' +
   '- What a report calls alleged, accused, charged or suspected stays so; never state it as established fact.\n' +
-  '- Attribute a claim that only one outlet makes to that outlet.\n' +
+  '- Name the outlet next to an accusation, and next to a figure or quote that only one outlet reports.\n' +
+  '- Other reported facts need no outlet name each time.\n' +
   '- A report counts time from its own date, not from today. Never write "this month", "last week", "the past 24 hours" or "yesterday", and do not carry over a weekday or "today" from a report: give the date or month, or leave the time out.';
 
 const SYSTEM = `You write short posts for Binance Square as one specific person.

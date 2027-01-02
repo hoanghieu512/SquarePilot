@@ -230,7 +230,8 @@ describe('prompts', () => {
     expect(system).toContain('<outlet> reported on <date>');
     expect(system).toContain('alleged, accused, charged or suspected');
     expect(prompt).toContain('alleged, accused, charged or suspected');
-    expect(prompt).toContain('only one outlet makes');
+    expect(prompt).toContain('figure or quote that only one outlet reports');
+    expect(system).toContain('missing outlet name for any other claim');
   });
 
   it('allows the report date but not its number alone', async () => {

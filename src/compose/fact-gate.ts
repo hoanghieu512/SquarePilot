@@ -84,8 +84,9 @@ it at ..."). Report the post when it states such a claim as established fact.
 Source lines of the form "<outlet> reported on <date>: ..." are news reporting.
 The post may state what they say as fact, with two limits. What a line calls
 alleged, accused, charged or suspected is not established fact: report the post
-when it states it as one. A claim only one outlet makes is that outlet's claim
-and should carry its name. When the point of view is labelled as
+when it states it as one. An accusation, and a figure or quote that only one
+outlet reports, needs that outlet's name in the same paragraph. Never report a
+missing outlet name for any other claim. When the point of view is labelled as
 the writer's opinion that still needs evidence, report any event, cause or fact
 in it that the post states and no evidence line supports.
 

@@ -24,6 +24,7 @@ describe('groupLongNumbers', () => {
   it('leaves years, grouped numbers, decimals, times and codes alone', () => {
     const untouched = [
       'Lowest since 2025, and again in 2026.',
+      'The truce ended at 2100 GMT, or 1600 ET.',
       'Already 283,050 views.',
       'A 0.12345 ratio and 12345.67 units.',
       'Opens at 13:00 UTC.',

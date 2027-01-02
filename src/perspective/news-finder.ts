@@ -48,7 +48,7 @@ const PICK_SYSTEM =
   'of view a market reader could disagree with, built only from the picked reports: no fact, figure, cause or ' +
   'name that is not in them, and not a question. Say what the event changes or what people misread about it; do ' +
   'not just retell it and do not predict a price. What a report calls alleged, accused, charged or suspected ' +
-  'stays so, and a claim only one outlet makes names that outlet. Use dates or ' +
+  'stays so. Name an outlet only for an accusation or for a figure only it reports. Use dates or ' +
   'months, never relative times such as "this month". Skip a report that reads as older than the ' +
   'trend or as background, not news of these days. If an already covered story below is the same event, pick ' +
   'nothing and mark it covered. Reply with JSON only: {"ids":[1,2],"take":"..."}, or {"ids":[],"take":""} when ' +
