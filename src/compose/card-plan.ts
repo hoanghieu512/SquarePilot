@@ -316,15 +316,16 @@ function talksAboutFeed(verified: Verified): boolean {
   return verified.near.some((s) => counted.test(withDigits(s)));
 }
 
-const NEGATION = /\b(?:not|never|no|without|cannot|rather than|instead of|\p{L}+n['’]t)(?![\p{L}'’])/giu;
-const BREAKS_NEGATION = /[.;:!?]|\b(?:whether|if|only|just|until|unless|but|tell|know|sure|yet|because)\b/i;
+const NEGATION =
+  /\b(?:not|never|no|without|cannot|rather than|instead of|\p{L}+n['’]t|(?<!(?:not|never|cannot|n['’]t)\s)stop(?:s|ped|ping)? short of)(?![\p{L}'’])/giu;
+const BREAKS_NEGATION = /[.;:!?]|\b(?:short of|whether|if|only|just|until|unless|but|tell|know|sure|yet|because)\b/i;
 const CLAUSE_BREAK = /[,.;:!?()]|\b(?:but|and|while)\b/i;
 const DENIED_AFTER = /^\s+(?:is|are|was|were|does|do|did|has|have)(?:n['’]t| not)\W*$/i;
 const EMPTY_TERM = /^(?:it|this|that|these|those|they|them|one|something|anything|everything|nothing|what|which|who|you|we|i)$/i;
 
 function termIn(text: string, term: string): { start: number; end: number }[] {
   const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return [...text.matchAll(new RegExp(`(?<![\\p{L}\\p{N}$])${escaped}(?![\\p{L}\\p{N}'’])`, 'giu'))].map((m) => ({
+  return [...text.matchAll(new RegExp(`(?<![\\p{L}\\p{N}$])${escaped}(?:e?s)?(?![\\p{L}\\p{N}'’])`, 'giu'))].map((m) => ({
     start: m.index,
     end: m.index + m[0].length,
   }));
@@ -692,11 +693,12 @@ before it. Among those that do, take the shortest.
 
 Reply with one JSON object and nothing else: {"sentence": 7}`;
 
-async function lineForCard(llm: LlmClient, input: CardPlanInput): Promise<CardPlan | null> {
+async function lineForCard(llm: LlmClient, input: CardPlanInput, unclearQuotes: Set<string>): Promise<CardPlan | null> {
   const sentences = postSentences(input.body);
-  const options = sentences.flatMap((s, i) =>
-    isQuotable(s.text) && !LIST_ITEM.test(s.text) && drawable(s.text).length <= CAPS.takeaway ? [`${i + 1}. ${s.text}`] : [],
-  );
+  const isTaken = (text: string): boolean => unclearQuotes.has(text) || input.excludeFocal.includes(text);
+  const fits = (text: string): boolean =>
+    isQuotable(text) && !LIST_ITEM.test(text) && drawable(text).length <= CAPS.takeaway && !isTaken(drawable(text));
+  const options = sentences.flatMap((s, i) => (fits(s.text) ? [`${i + 1}. ${s.text}`] : []));
   if (options.length === 0) return null;
   try {
     const { text } = await llm.complete({
@@ -717,6 +719,8 @@ async function lineForCard(llm: LlmClient, input: CardPlanInput): Promise<CardPl
   }
 }
 
+const isQuote = (plan: CardPlan | null): boolean => plan?.graphic.kind === 'quote';
+
 const drawingOf = ({ focal, label, takeaway, graphic }: CardPlan): string =>
   JSON.stringify([focal, label, takeaway, graphic]);
 
@@ -728,6 +732,7 @@ export function createCardPlanner(llm: LlmClient): CardPlanner {
     let unclear: CardPlan | null = null;
     let aboutFeed: CardPlan | null = null;
     const seen = new Set<string>();
+    const unclearQuotes = new Set<string>();
     for (let ask = 1; ask <= MAX_ASKS && invalid < MAX_INVALID; ask++) {
       let text: string;
       try {
@@ -753,21 +758,27 @@ export function createCardPlanner(llm: LlmClient): CardPlanner {
         invalid++;
         refusal = verified.ok ? null : verified.reason;
       } else {
-        if (seen.has(drawingOf(plan))) return aboutFeed ?? plan;
+        if (seen.has(drawingOf(plan))) {
+          if (!aboutFeed && isQuote(plan)) break;
+          return aboutFeed ?? plan;
+        }
         seen.add(drawingOf(plan));
         const problem = await problemForStranger(llm, plan, input);
         if (!problem && (!plan.aboutFeed || aboutFeed)) return plan.aboutFeed ? aboutFeed : plan;
-        if (problem) unclear ??= plan;
-        else aboutFeed = plan;
+        if (problem) {
+          if (isQuote(plan) && plan.takeaway) unclearQuotes.add(plan.takeaway);
+          if (!unclear || (isQuote(unclear) && !isQuote(plan))) unclear = plan;
+        } else aboutFeed = plan;
         refusal = problem ? unclearRefusal(problem) : ABOUT_FEED_REFUSAL;
       }
       logger.warn(`Card plan ${ask} refused`, { reason: refusal });
     }
     if (aboutFeed) return aboutFeed;
-    const line = await lineForCard(llm, input);
-    if (line ?? unclear) return line ?? unclear;
+    const line = await lineForCard(llm, input, unclearQuotes);
+    if (line) return line;
+    if (unclear && !isQuote(unclear)) return unclear;
     const sound = planWithoutFullTakeaway(raw, input.body, input) ?? attentionPlan(input.body, input);
-    if (sound) return sound;
+    if (sound ?? unclear) return sound ?? unclear;
     const quote = quoteResult((raw as Fields | null)?.takeaway, postSentences(input.body), input);
     return quote.ok ? quote.plan : quotePlan(input.body, input);
   };

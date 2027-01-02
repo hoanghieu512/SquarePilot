@@ -383,6 +383,10 @@ describe('a contrast', () => {
     ["The attention is already here. The confidence isn't.", 'attention', 'confidence'],
     ['It is a forecast rather than a decision.', 'forecast', 'decision'],
     ["It isn't a rally, it's a squeeze.", 'squeeze', 'rally'],
+    ['The plan asks for government reviews of models and stops short of a full pause.', 'government reviews', 'full pause'],
+    ['The bill offered a review. It stopped short of a ban.', 'review', 'ban'],
+    ['The plan asks for government reviews of models and stops short of a full pause.', 'review', 'pause'],
+    ["These are markdowns. They aren't exits.", 'markdown', 'exit'],
   ])('takes the two sides of: %s', (text, is, not) => {
     expect(plan(text, is, not)).toMatchObject({ ok: true, plan: { focal: '', graphic: { kind: 'contrast' } } });
   });
@@ -391,9 +395,12 @@ describe('a contrast', () => {
     ['the sides swapped', "I'd call this a markdown, and I wouldn't call it an exit.", 'exit', 'markdown'],
     ['a side the post never denies', 'It could be a markdown or an exit.', 'markdown', 'exit'],
     ['a side that is only doubted', "It is a markdown. I can't tell whether it is an exit.", 'markdown', 'exit'],
+    ['a side the post says it does reach', "It starts as a review and doesn't stop short of a ban.", 'review', 'ban'],
     ['not only', 'It is a markdown and not only an exit.', 'markdown', 'exit'],
     ['two paragraphs', "It is a markdown.\n\nIt isn't an exit.", 'markdown', 'exit'],
     ['words from elsewhere', "It is a markdown, it isn't an exit.", 'discount', 'exit'],
+    ['one word in two forms', "It is a review, it isn't reviews.", 'review', 'reviews'],
+    ['a longer word that only starts the same', "It is a reviewer, it isn't an exit.", 'review', 'exit'],
     ['a pronoun', "It is a markdown, it isn't an exit.", 'it', 'exit'],
     ['a long term', "It is a very slow and steady markdown, it isn't an exit.", 'very slow and steady markdown', 'exit'],
   ])('refuses %s', (_name, text, is, not) => {
@@ -531,6 +538,53 @@ describe('createCardPlanner', () => {
   it('still draws the plan when nothing at all is understood', async () => {
     const { plan } = checked([contrast], () => 'unclear');
     expect((await plan(input))?.graphic.kind).toBe('contrast');
+  });
+
+  describe('after a stranger did not get a quoted line', () => {
+    const body = [
+      '#Tag',
+      '',
+      'Reviews are not a brake on the work.',
+      '',
+      'Watch the verb they use. The review is the real story here. A pause would end the work and it is not a brake.',
+    ].join('\n');
+    const vague = 'Watch the verb they use.';
+    const clearLine = 'The review is the real story here.';
+    const quote = JSON.stringify({ kind: 'quote', takeaway: [at(body, vague)] });
+    const drawing = JSON.stringify({ kind: 'contrast', is: 'pause', not: 'brake', takeaway: [1] });
+    const pick = (line: string) => JSON.stringify({ sentence: at(body, line) });
+    const quoteInput = { body, currentYear: 2026, excludeFocal: [] as string[] };
+    const vagueOnly = (card: string) => (card.includes(vague) ? 'which verb' : null);
+    const offered = (calls: Call[]) => calls.filter((c) => c.user.includes('## Sentences to pick from')).map((c) => c.user.split('## Sentences to pick from')[1]!);
+
+    it('offers the other sentences only, and draws the one that is understood', async () => {
+      const { calls, plan } = checked(['{}', quote, '{}', '{}', pick(clearLine)], vagueOnly);
+      expect(await plan(quoteInput)).toMatchObject({ graphic: { kind: 'quote' }, takeaway: clearLine });
+      expect(offered(calls)).toHaveLength(1);
+      expect(offered(calls)[0]).toContain(clearLine);
+      expect(offered(calls)[0]).not.toContain(vague);
+    });
+
+    it('does not draw it because the model sent it twice', async () => {
+      const { plan } = checked(['{}', quote, quote, pick(clearLine)], vagueOnly);
+      expect((await plan(quoteInput))?.takeaway).toBe(clearLine);
+    });
+
+    it('prefers a drawing that was not understood either', async () => {
+      const { plan } = checked(['{}', quote, drawing, '{}', '{}', '{}'], () => 'unclear');
+      expect((await plan(quoteInput))?.graphic.kind).toBe('contrast');
+    });
+
+    it('draws it after all when the post has nothing else', async () => {
+      const { plan } = checked(['{}', quote, '{}', '{}', '{}'], () => 'unclear');
+      expect((await plan(quoteInput))?.takeaway).toBe(vague);
+    });
+
+    it('leaves out a sentence already on a card for this post', async () => {
+      const { calls, plan } = checked(['{}', '{}', '{}', pick(clearLine)], () => null);
+      expect((await plan({ ...quoteInput, excludeFocal: [vague] }))?.takeaway).toBe(clearLine);
+      expect(offered(calls)[0]).not.toContain(vague);
+    });
   });
 
   it('draws an unchecked plan when the check itself fails', async () => {
